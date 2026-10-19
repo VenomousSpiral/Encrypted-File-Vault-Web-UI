@@ -122,6 +122,11 @@
             subOffset:  USER_PREFS.subOffset ?? 0,
         };
 
+        // ── DEBUG LOGGING: trace audio track selection decision ───────
+        console.log('[AUDIO-DEBUG] FILE_ID:', FILE_ID);
+        console.log('[AUDIO-DEBUG] VP.audio_idx (per-video):', VP.audio_idx, '→ will use per-video?', VP.audio_idx >= 0 ? 'YES' : 'NO');
+        console.log('[AUDIO-DEBUG] PREFS.audioLang (user default):', JSON.stringify(PREFS.audioLang));
+
         // Save per-video prefs to server
         let _saveTimer = null;
         function saveVideoPrefs(obj) {
@@ -446,22 +451,27 @@
                     if (i === hls.audioTrack) opt.selected = true;
                     audioSelect.appendChild(opt);
                 });
-                if (!audioInitialized) {
-                    audioInitialized = true;
-                    if (PREFS.audioLang) {
-                        const m = audioTracks.findIndex(t => {
-                            const l = (t.lang||'').toLowerCase();
-                            return l.startsWith(PREFS.audioLang) || PREFS.audioLang.startsWith(l);
-                        });
-                        if (m >= 0) bestAudioIdx = m;
-                    }
-                    if (bestAudioIdx !== hls.audioTrack) hls.audioTrack = bestAudioIdx;
-                    audioSelect.value = bestAudioIdx;
-                }
-                // Apply stored per-video preference on first load
+                let useGeneralSettings = false;
+                // Per-video override takes priority over general settings
                 if (VP.audio_idx >= 0 && VP.audio_idx < audioTracks.length) {
-                    bestAudioIdx = VP.audio_idx;
+                    bestAudioIdx = VP.audio_idx;  // ← per-video preference wins
+                    console.log('[AUDIO-DEBUG] HLS: using per-video override idx', VP.audio_idx);
+                } else {
+                    useGeneralSettings = true;
+                    if (!audioInitialized) {
+                        audioInitialized = true;
+                        if (PREFS.audioLang) {
+                            const m = audioTracks.findIndex(t => {
+                                const l = (t.lang||'').toLowerCase();
+                                return l.startsWith(PREFS.audioLang) || PREFS.audioLang.startsWith(l);
+                            });
+                            console.log('[AUDIO-DEBUG] HLS: lang match for', JSON.stringify(PREFS.audioLang), '→ found idx:', m, '(bestAudioIdx now:', bestAudioIdx, ')');
+                            if (m >= 0) bestAudioIdx = m;
+                        }
+                    }
                 }
+                if (bestAudioIdx !== hls.audioTrack) hls.audioTrack = bestAudioIdx;
+                audioSelect.value = bestAudioIdx;
                 audioSelect.onchange = () => {
                     const idx = parseInt(audioSelect.value);
                     hls.audioTrack = idx;
@@ -513,7 +523,7 @@
             }
         }
 
-        // ── Track controls (Safari native) ──────────────────────────
+            // ── Track controls (Safari / non-HLS.js native tracks) ────
         function setupNativeTracks(data) {
             if (data.audio && data.audio.length >= 1) {
                 audioGroup.classList.remove('d-none');
@@ -525,41 +535,55 @@
                     if (t.is_default) opt.selected = true;
                     audioSelect.appendChild(opt);
                 });
-                // Per-video override takes precedence
+                // Per-video override takes priority — actually select it
                 const nativeAudioIdx = VP.audio_idx ?? -1;
+                let selectedNativeTrack = null;
+                console.log('[AUDIO-DEBUG] Safari: VP.audio_idx=', VP.audio_idx, ', will use per-video?', nativeAudioIdx >= 0 ? 'YES' : 'NO');
                 if (nativeAudioIdx >= 0) {
-                    audioSelect.value = data.audio.find(t => t.track_index === nativeAudioIdx)?.track_index || '';
+                    selectedNativeTrack = data.audio.find(t => t.track_index === nativeAudioIdx);
+                    audioSelect.value = selectedNativeTrack?.track_index || '';
+                    // Trigger onchange to save preference and switch track on Safari
+                    setTimeout(() => { if (audioSelect.onchange) audioSelect.onchange(); }, 50);
                 } else if (PREFS.audioLang !== '') {
                     // No per-video override — try user's default audio lang
                     const m = data.audio.find(t => (t.language||'').toLowerCase().startsWith(PREFS.audioLang));
+                    console.log('[AUDIO-DEBUG] Safari: lang match for', JSON.stringify(PREFS.audioLang), '→ found idx:', m, '(setting select to', m?.track_index || '', ')');
                     if (m) audioSelect.value = m.track_index;
                 }
                 audioSelect.onchange = () => {
                     saveVideoPrefs({ audio_idx: parseInt(audioSelect.value) });
                 };
             }
+            // ── Safari native subtitles ───────────────────────────────
             if (data.subtitles && data.subtitles.length > 0) {
                 subGroup.classList.remove('d-none');
                 subOffsetGroup.classList.remove('d-none');
                 subSelect.innerHTML = '<option value="-1">Off</option>';
-                data.subtitles.forEach(t => {
-                    const opt = document.createElement('option');
-                    opt.value = t.track_index;
-                    opt.textContent = t.label || t.language || ('Subtitle ' + t.track_index);
-                    subSelect.appendChild(opt);
-                });
-                // Per-video override takes precedence over user default lang
+                // Per-video override takes priority — actually select it
                 const nativeSubIdx = VP.sub_idx ?? -1;
+                let selectedNativeSub = null;
                 if (nativeSubIdx >= 0) {
-                    subSelect.value = data.subtitles.find(t => t.track_index === nativeSubIdx)?.track_index || '-1';
+                    selectedNativeSub = data.subtitles.find(t => t.track_index === nativeSubIdx);
+                }
+                // Populate subtitle options
+                for (const sub of data.subtitles) {
+                    const opt = document.createElement('option');
+                    opt.value = sub.track_index;
+                    opt.textContent = sub.label || sub.language || ('Subtitle ' + sub.track_index);
+                    subSelect.appendChild(opt);
+                }
+                if (selectedNativeSub) {
+                    // Per-video override: apply it
+                    subSelect.value = selectedNativeSub.track_index;
+                    setTimeout(() => { if (subSelect.onchange) subSelect.onchange(); }, 50);
                 } else if (PREFS.subLang !== '') {
                     // No per-video override — try user's default subtitle lang
                     const m = data.subtitles.find(t => (t.language||'').toLowerCase().startsWith(PREFS.subLang));
                     if (m) subSelect.value = m.track_index;
                 }
-                subSelect.onchange = () => {
-                    saveVideoPrefs({ sub_idx: parseInt(subSelect.value) });
-                };
+            } else {
+                subGroup.classList.add('d-none');
+                subOffsetGroup.classList.add('d-none');
             }
         }
     })();
