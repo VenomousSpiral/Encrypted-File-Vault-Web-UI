@@ -141,7 +141,7 @@ def download_folder(folder_id):
 
 def _get_or_start_session(file_id):
     """Helper: get/create an HLS session for file_id, or abort."""
-    from models import get_file, get_user_preferences, get_audio_cache_info
+    from models import get_file, get_user_preferences, get_video_preferences, get_audio_cache_info
     from .auth import _get_encryptor as _ge, _get_master_key  # noqa: F821
     from flask_login import current_user
     from transcoder import get_session as get_hls_session
@@ -157,6 +157,11 @@ def _get_or_start_session(file_id):
     mk = _get_master_key()
     prefs = get_user_preferences(current_user.id, key=mk)
     audio_lang = (prefs.get('default_audio_lang') or '').strip().lower()
+
+    # Load per-video audio track override (takes priority over language preference)
+    vprefs = get_video_preferences(current_user.id, file_id, key=mk)
+    preferred_audio_idx = int(vprefs.get('audio_idx', -1)) if vprefs else -1
+
     cache_mode = (prefs.get('audio_cache_mode') or 'keep').strip().lower()
     if cache_mode not in ('keep', 'save', 'overwrite'):
         cache_mode = 'keep'
@@ -188,6 +193,7 @@ def _get_or_start_session(file_id):
     sess = get_hls_session(file_id, encryptor=enc,
                            vault_filename=f['vault_filename'],
                            preferred_audio_lang=audio_lang,
+                           preferred_audio_idx=preferred_audio_idx,
                            cache_mode=cache_mode,
                            cached_tracks=cached_tracks,
                            overwrite_callback=overwrite_cb)

@@ -145,6 +145,7 @@ class HLSSession:
     # ── initialisation (background thread) ───────────────────────────
     def start(self, encryptor, vault_filename: str,
               preferred_audio_lang: str = '',
+              preferred_audio_idx: int = -1,
               cache_mode: str = 'keep',
               cached_tracks: dict[int, str] | None = None,
               overwrite_callback=None):
@@ -154,11 +155,23 @@ class HLSSession:
         self._cached_tracks = cached_tracks or {}
         self._overwrite_callback = overwrite_callback
         threading.Thread(target=self._init,
-                         args=(encryptor, vault_filename, preferred_audio_lang),
+                         args=(encryptor, vault_filename, preferred_audio_lang, preferred_audio_idx),
                          daemon=True).start()
 
-    def _pick_default_audio(self, preferred_lang: str) -> int:
-        """Return the index of the best audio track for the given language."""
+    def _pick_default_audio(self, preferred_lang: str = '',
+                            override_idx: int = -1) -> int:
+        """Return the index of the best audio track.
+
+        Priority (highest to lowest):
+          1. Per-video audio track override (override_idx)
+          2. Language preference match from user settings
+          3. First available track (index 0)
+        """
+        # If a per-video override was saved, use it directly
+        if override_idx >= 0 and override_idx < len(self.audio_streams):
+            return int(override_idx)
+
+        # Fall back to language-based matching from user settings
         if not preferred_lang:
             return 0
         lang = preferred_lang.lower()
@@ -170,7 +183,8 @@ class HLSSession:
         return 0  # fallback
 
     def _init(self, encryptor, vault_filename: str,
-              preferred_audio_lang: str = ''):
+              preferred_audio_lang: str = '',
+              override_audio_idx: int = -1):
         try:
             vault_path = os.path.join(config.VAULT_DIR, vault_filename)
 
@@ -269,7 +283,11 @@ class HLSSession:
             self.init_stage = 'transcoding'
             self._spawn_hls('video', 0)
             if self.audio_streams:
-                self._default_audio = self._pick_default_audio(preferred_audio_lang)
+                self._default_audio = self._pick_default_audio(
+                    preferred_audio_lang, override_audio_idx)
+                logger.info('[HLS %d] Default audio: idx=%d (override=%r, lang_pref=%r)',
+                            self.file_id, self._default_audio,
+                            override_audio_idx, preferred_audio_lang)
                 self._spawn_audio(self._default_audio)
                 logger.info('[HLS %d] Default audio track: %d (lang pref: %r)',
                             self.file_id, self._default_audio, preferred_audio_lang)
@@ -856,6 +874,7 @@ def get_session(file_id: int,
                 encryptor=None,
                 vault_filename: str | None = None,
                 preferred_audio_lang: str = '',
+                preferred_audio_idx: int = -1,
                 cache_mode: str = 'keep',
                 cached_tracks: dict[int, str] | None = None,
                 overwrite_callback=None) -> HLSSession | None:
@@ -891,7 +910,7 @@ def get_session(file_id: int,
         s.cleanup()
 
     sess.start(encryptor, vault_filename, preferred_audio_lang,
-               cache_mode, cached_tracks, overwrite_callback)
+               preferred_audio_idx, cache_mode, cached_tracks, overwrite_callback)
     return sess
 
 

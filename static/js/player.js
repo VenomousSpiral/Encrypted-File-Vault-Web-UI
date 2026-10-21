@@ -433,8 +433,7 @@
         }
 
         // ── Track controls (hls.js) ────────────────────────────────
-        let audioInitialized = false;
-        let subInitialized   = false;
+
 
         function setupHlsTrackControls() {
             const audioTracks = hls.audioTracks;
@@ -458,16 +457,15 @@
                     console.log('[AUDIO-DEBUG] HLS: using per-video override idx', VP.audio_idx);
                 } else {
                     useGeneralSettings = true;
-                    if (!audioInitialized) {
-                        audioInitialized = true;
-                        if (PREFS.audioLang) {
-                            const m = audioTracks.findIndex(t => {
-                                const l = (t.lang||'').toLowerCase();
-                                return l.startsWith(PREFS.audioLang) || PREFS.audioLang.startsWith(l);
-                            });
-                            console.log('[AUDIO-DEBUG] HLS: lang match for', JSON.stringify(PREFS.audioLang), '→ found idx:', m, '(bestAudioIdx now:', bestAudioIdx, ')');
-                            if (m >= 0) bestAudioIdx = m;
-                        }
+                    // Always re-check language match — AUDIO_TRACKS_UPDATED may bring
+                    // new tracks that weren't available during initial MANIFEST_PARSED.
+                    const m = audioTracks.findIndex(t => {
+                        const l = (t.lang||'').toLowerCase();
+                        return l.startsWith(PREFS.audioLang) || PREFS.audioLang.startsWith(l);
+                    });
+                    if (m >= 0 && bestAudioIdx !== m) {
+                        console.log('[AUDIO-DEBUG] HLS: lang match for', JSON.stringify(PREFS.audioLang), '→ found idx:', m, '(bestAudioIdx now:', bestAudioIdx, ')');
+                        bestAudioIdx = m;
                     }
                 }
                 if (bestAudioIdx !== hls.audioTrack) hls.audioTrack = bestAudioIdx;
@@ -497,22 +495,19 @@
                 if (VP.sub_idx >= 0 && VP.sub_idx < subTracks.length) {
                     bestSubIdx = VP.sub_idx;
                 }
-                if (!subInitialized) {
-                    subInitialized = true;
-                    if (bestSubIdx < 0 && PREFS.subLang !== '') {
-                        // No per-video override — try user's default subtitle lang
-                        const m = subTracks.findIndex(t => {
-                            const l = (t.lang||'').toLowerCase();
-                            return l.startsWith(PREFS.subLang) || PREFS.subLang.startsWith(l);
-                        });
-                        if (m >= 0) bestSubIdx = m;
-                    }
-                    if (bestSubIdx >= 0) { hls.subtitleTrack = bestSubIdx; hls.subtitleDisplay = true; }
-                    subSelect.value = bestSubIdx;
-                    // Use per-video offset if set, else fall back to user default
-                    let subtitleOffset = (VP.sub_offset !== 0) ? VP.sub_offset : PREFS.subOffset;
-                    if (subtitleOffset !== 0 && bestSubIdx >= 0) setTimeout(() => applySubOffset(), 800);
+                // Always re-check subtitle language match — new tracks may have appeared.
+                if (bestSubIdx < 0 && PREFS.subLang !== '') {
+                    const m = subTracks.findIndex(t => {
+                        const l = (t.lang||'').toLowerCase();
+                        return l.startsWith(PREFS.subLang) || PREFS.subLang.startsWith(l);
+                    });
+                    if (m >= 0) bestSubIdx = m;
                 }
+                if (bestSubIdx >= 0) { hls.subtitleTrack = bestSubIdx; hls.subtitleDisplay = true; }
+                subSelect.value = bestSubIdx;
+                // Use per-video offset if set, else fall back to user default
+                let subtitleOffset = (VP.sub_offset !== 0) ? VP.sub_offset : PREFS.subOffset;
+                if (subtitleOffset !== 0 && bestSubIdx >= 0) setTimeout(() => applySubOffset(), 800);
                 subSelect.onchange = () => {
                     const val = parseInt(subSelect.value);
                     hls.subtitleTrack = val;
