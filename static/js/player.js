@@ -224,14 +224,30 @@
             }
         });
         let seeking = false;
-        function seekFromEvent(e) {
+        function seekFromClientX(clientX) {
             const rect = progressBar.getBoundingClientRect();
-            const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            video.currentTime = pct * (video.duration || 0);
+            if (!rect.width || !video.duration || !isFinite(video.duration)) return;
+            const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+            video.currentTime = pct * video.duration;
         }
-        progressBar.addEventListener('mousedown', (e) => { seeking = true; seekFromEvent(e); });
-        document.addEventListener('mousemove', (e) => { if (seeking) seekFromEvent(e); });
-        document.addEventListener('mouseup', () => { seeking = false; });
+        progressBar.addEventListener('pointerdown', (e) => {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            seeking = true;
+            progressBar.setPointerCapture?.(e.pointerId);
+            seekFromClientX(e.clientX);
+        });
+        progressBar.addEventListener('pointermove', (e) => {
+            if (seeking) seekFromClientX(e.clientX);
+        });
+        function stopSeeking(e) {
+            if (!seeking) return;
+            seeking = false;
+            if (e && progressBar.hasPointerCapture?.(e.pointerId)) {
+                progressBar.releasePointerCapture(e.pointerId);
+            }
+        }
+        progressBar.addEventListener('pointerup', stopSeeking);
+        progressBar.addEventListener('pointercancel', stopSeeking);
 
         // Volume
         volSlider.addEventListener('input', () => {
@@ -582,4 +598,3 @@
             }
         }
     })();
-
