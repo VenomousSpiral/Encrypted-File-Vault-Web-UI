@@ -34,6 +34,14 @@ body {
         z-index: 9999;
     }
 
+    /* Re-position re-encode queue badge below the button icon instead of above (where it gets clipped) */
+    #queueBadge {
+        top: auto !important;
+        bottom: 0 !important;
+        start: auto !important;
+        end: 100% !important;
+    }
+
     /* Horizontally scrollable toolbar actions on mobile – prevents overflow off-page */
     .toolbar-actions-scroll {
         max-height: none !important;
@@ -241,7 +249,6 @@ body {
     background: rgba(255,255,255,.15);
     border-radius: 3px;
     cursor: pointer;
-    touch-action: none;
     position: relative;
     overflow: hidden;
 }
