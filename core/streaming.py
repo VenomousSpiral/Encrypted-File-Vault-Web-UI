@@ -158,9 +158,10 @@ def _get_or_start_session(file_id):
     prefs = get_user_preferences(current_user.id, key=mk)
     audio_lang = (prefs.get('default_audio_lang') or '').strip().lower()
 
-    # Load per-video audio track override (takes priority over language preference)
+    # Load per-video audio + subtitle track overrides (take priority over language preference)
     vprefs = get_video_preferences(current_user.id, file_id, key=mk)
-    preferred_audio_idx = int(vprefs.get('audio_idx', -1)) if vprefs else -1
+    preferred_audio_idx   = int(vprefs.get('audio_idx', -1)) if vprefs else -1
+    preferred_subtitle_idx = int(vprefs.get('sub_idx', -1))   if vprefs else -1
 
     cache_mode = (prefs.get('audio_cache_mode') or 'keep').strip().lower()
     if cache_mode not in ('keep', 'save', 'overwrite'):
@@ -194,6 +195,7 @@ def _get_or_start_session(file_id):
                            vault_filename=f['vault_filename'],
                            preferred_audio_lang=audio_lang,
                            preferred_audio_idx=preferred_audio_idx,
+                           preferred_subtitle_idx=preferred_subtitle_idx,
                            cache_mode=cache_mode,
                            cached_tracks=cached_tracks,
                            overwrite_callback=overwrite_cb)

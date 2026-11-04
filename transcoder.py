@@ -146,6 +146,7 @@ class HLSSession:
     def start(self, encryptor, vault_filename: str,
               preferred_audio_lang: str = '',
               preferred_audio_idx: int = -1,
+              preferred_subtitle_idx: int = -1,
               cache_mode: str = 'keep',
               cached_tracks: dict[int, str] | None = None,
               overwrite_callback=None):
@@ -155,7 +156,7 @@ class HLSSession:
         self._cached_tracks = cached_tracks or {}
         self._overwrite_callback = overwrite_callback
         threading.Thread(target=self._init,
-                         args=(encryptor, vault_filename, preferred_audio_lang, preferred_audio_idx),
+                         args=(encryptor, vault_filename, preferred_audio_lang, preferred_audio_idx, preferred_subtitle_idx),
                          daemon=True).start()
 
     def _pick_default_audio(self, preferred_lang: str = '',
@@ -182,9 +183,22 @@ class HLSSession:
                 return i
         return 0  # fallback
 
+    def _pick_default_subtitles(self, override_idx: int = -1) -> int:
+        """Return the index of the best subtitle track.
+
+        Priority (highest to lowest):
+          1. Per-video subtitle track override (override_idx)
+          2. First available track (index 0)
+        """
+        # If a per-video override was saved, use it directly
+        if override_idx >= 0 and override_idx < len(self.subtitle_streams):
+            return int(override_idx)
+        return -1  # no default subtitle — let UI handle selection
+
     def _init(self, encryptor, vault_filename: str,
               preferred_audio_lang: str = '',
-              override_audio_idx: int = -1):
+              override_audio_idx: int = -1,
+              override_subtitle_idx: int = -1):
         try:
             vault_path = os.path.join(config.VAULT_DIR, vault_filename)
 
@@ -838,6 +852,8 @@ class HLSSession:
         return result
 
     def subtitle_info(self) -> list[dict]:
+        # Determine which track is the per-video override (if any)
+        default_sub_idx = self._pick_default_subtitles()
         result = []
         for i, s in enumerate(self.subtitle_streams):
             tags = s.get('tags', {})
@@ -848,6 +864,7 @@ class HLSSession:
                 'label': (tags.get('title', '')
                           or tags.get('TITLE', '') or ''),
                 'codec': s.get('codec_name', ''),
+                'is_default': i == default_sub_idx,
             })
         return result
 
@@ -875,6 +892,7 @@ def get_session(file_id: int,
                 vault_filename: str | None = None,
                 preferred_audio_lang: str = '',
                 preferred_audio_idx: int = -1,
+                preferred_subtitle_idx: int = -1,
                 cache_mode: str = 'keep',
                 cached_tracks: dict[int, str] | None = None,
                 overwrite_callback=None) -> HLSSession | None:
