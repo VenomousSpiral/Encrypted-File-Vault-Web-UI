@@ -7,18 +7,13 @@ independent encryption key — User A cannot decrypt User B's files even
 with full disk access, admin privileges, or their own valid account.
 """
 
-import io
 import logging
-import math
 import os
-import threading
-import uuid
-import mimetypes
+import secrets as _secrets
 from functools import wraps
-from zipstream import ZipStream, ZIP_DEFLATED
 
 from flask import (
-    Flask, request, Response, jsonify, render_template,
+    Flask, request, session, jsonify, render_template,
     redirect, url_for, flash, abort,
 )
 from flask_login import (
@@ -34,22 +29,12 @@ from crypto import (
 )
 from models import (
     init_db, get_config, set_config, is_setup_done,
-    create_user, get_user, get_user_by_id, list_users,
-    delete_user, update_user_password, set_user_admin,
-    list_files, get_file, get_file_by_name, create_file_record,
-    rename_file, move_file, delete_file_record,
-    get_breadcrumbs, get_folders, get_folder_info, search_files,
-    get_user_preferences, set_user_preferences,
-    get_video_preferences, set_video_preferences, clear_all_video_preferences,
-    get_all_video_last_accessed,
-    _compute_recursive_sizes,  # recursive directory size computation
-    migrate_user_fields,
-    get_audio_cache_info, clear_audio_cache, has_audio_cache,
-    get_cbz_preferences, set_cbz_preferences, clear_cbz_preferences,
+    create_user, get_user, get_user_by_id, get_file, get_user_preferences, get_video_preferences, set_video_preferences, migrate_user_fields,
 )
 # ── Core modules (consolidated from helpers/) ────────────────
 import core  # noqa: E402 — provides access to all consolidated route handlers
-from transcoder import get_session, destroy_session
+from core.media_player import explorer_page as _explorer_page
+from core.users_api import users_page as _users_page
 
 # ── logging ──────────────────────────────────────────────────────────
 os.makedirs(config.DATA_DIR, exist_ok=True)
@@ -139,11 +124,38 @@ def _clear_stale_user_keys():
         _user_keys.clear()
         _last_data_dir = current_ddir
 
+# ── CSRF protection (double-submit via session-bound token) ────────────
+
+SAFE_METHODS = {'GET', 'HEAD', 'OPTIONS'}
+
+
+def _get_csrf_token() -> str:
+    """Return the per-session CSRF token, creating it on first use."""
+    if 'csrf_token' not in session:
+        session['csrf_token'] = _secrets.token_hex(32)
+    return session['csrf_token']
+
+
+@app.context_processor
+def inject_csrf():
+    """Make csrf_token() available to every template."""
+    return {'csrf_token': _get_csrf_token}
+
+
 @app.before_request
 def _before():
     ep = request.endpoint or ''
     if ep == 'static':
         return
+    # CSRF check for state-changing requests. Skipped under TESTING so the
+    # functional test-suite can drive endpoints directly; dedicated tests in
+    # tests/test_csrf.py flip this flag to verify enforcement.
+    if (request.method not in SAFE_METHODS and ep != 'static'
+            and not app.config.get('TESTING')):
+        sent = request.headers.get('X-CSRF-Token') or request.form.get('_csrf_token', '')
+        expected = session.get('csrf_token', '')
+        if not sent or not _secrets.compare_digest(str(sent), str(expected)):
+            return jsonify({'error': 'CSRF validation failed'}), 403
     if not is_setup_done():
         if ep != 'setup':
             return redirect(url_for('setup'))
@@ -354,7 +366,6 @@ def download_folder(folder_id):
     return core.streaming.download_folder(folder_id)
 
 
-import random as _random
 
 
 # ── media player page ────────────────────────────────────────────────
@@ -379,60 +390,7 @@ def player(file_id):
 
 # ── Media utilities consolidated in core.media_player
 # Re-exported via helpers/__init__.py for discoverability
-# ── Core imports (consolidated from helpers/) ────────────────
-from core.files_api import (
-    api_list_files,
-    api_search_files,
-    api_mkdir,
-    api_upload,
-    api_rename,
-    api_move,
-    api_delete,
-    api_bulk_delete,
-    api_folder_breadcrumbs,
-    api_get_folder_parent,
-)
-from core.streaming import (
-    stream_file, download_file, download_folder,
-    api_hls_status, api_hls_master, api_hls_video_playlist,
-    api_hls_audio_playlist, api_hls_subtitle_playlist,
-    api_hls_segment, api_hls_subtitle_file, api_hls_tracks,
-)
-from core.media_player import (
-    collect_recursive,
-    media_category,
-    sort_files,
-    api_siblings,
-    api_random_sibling,
-    explorer_page as _explorer_page,
-    player_page as _player_page,
-)
-from core.text_editor import editor, api_read_text, api_write_text, api_create_text
-from core.preferences import (
-    settings_page,
-    api_get_preferences,
-    api_set_preferences,
-    api_get_video_prefs,
-    api_set_video_prefs,
-    api_clear_video_prefs,
-)
-from core.audio_reencode import (
-    api_overwrite_audio,
-    api_reencode_dir,
-    api_reencode_status,
-    api_reencode_jobs,
-    api_reencode_clear,
-)
-from core.users_api import (
-    api_export_keys,
-    users_page as _users_page,
-    api_list_users,
-    api_create_user,
-    api_delete_user,
-    api_reset_password,
-    api_toggle_admin,
-    api_change_password,
-)
+# (core route handlers are invoked via the `core.` package below)
 
 @app.route('/api/siblings/<int:file_id>')
 @login_required
@@ -695,5 +653,15 @@ def create_app():
 
     secret = get_config('flask_secret')
     app.secret_key = secret if secret else os.urandom(32)
+
+    # Hardened session cookie flags. Set SECURE_COOKIES=true in .env when the
+    # server is reachable over HTTPS so the cookie is never sent in plaintext.
+    app.config.update(
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE='Lax',
+        SESSION_COOKIE_SECURE=os.environ.get('SECURE_COOKIES', 'false').lower()
+                              in ('true', '1', 'yes'),
+    )
+
     logger.info('Vault server starting on %s:%s', config.HOST, config.PORT)
     return app

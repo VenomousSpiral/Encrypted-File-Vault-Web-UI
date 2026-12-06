@@ -3,6 +3,32 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <script>
+        // Attach the CSRF token to every same-origin state-changing fetch().
+        (() => {
+            const meta = document.querySelector('meta[name="csrf-token"]');
+            if (!meta) return;
+            const origFetch = window.fetch.bind(window);
+            window.fetch = function (resource, init) {
+                try {
+                    const url = typeof resource === 'string' ? resource : (resource && resource.url) || '';
+                    let method = 'GET';
+                    if (init && init.method) method = init.method;
+                    else if (typeof Request !== 'undefined' && resource instanceof Request) method = resource.method;
+                    method = String(method).toUpperCase();
+                    const sameOrigin = url.startsWith('/') || !url || url.includes(location.origin);
+                    if (sameOrigin && !['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+                        init = Object.assign({}, init);
+                        const headers = new Headers(init.headers || undefined);
+                        headers.set('X-CSRF-Token', meta.content);
+                        init.headers = headers;
+                    }
+                } catch (e) { /* fall through — send without header */ }
+                return origFetch(resource, init);
+            };
+        })();
+    </script>
     <title>{% block title %}Encrypted Vault{% endblock %}</title>
     <link href="{{ url_for('static', filename='lib/bootstrap/bootstrap.min.css') }}" rel="stylesheet">
     <link href="{{ url_for('static', filename='lib/fontawesome/all.min.css') }}" rel="stylesheet">
