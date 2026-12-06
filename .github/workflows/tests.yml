@@ -9,39 +9,55 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    
+
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      
+
       - name: Install dependencies
         run: |
           python -m venv .venv
           source .venv/bin/activate
           pip install --upgrade pip
-          # Install runtime deps needed for core module imports + test tools
+          # Runtime deps + test tooling (zipstream-ng needed by core.streaming)
           pip install -r requirements.txt pytest ruff
-      
-      - name: Layer 1 — Core module imports (flask available)
+
+      - name: Ruff — correctness rules (undefined names, unused imports, syntax)
         run: |
           source .venv/bin/activate
-          python -m pytest tests/test_helper_imports.py::TestCoreModuleImports -v
-        
-      - name: Layer 2 — Ruff unused imports (F401 only)
+          # E9 = syntax errors; F-codes catch NameError landmines like the ones
+          # that broke admin password reset during the core/ refactor.
+          ruff check --select=E9,F401,F63,F7,F82 .
+
+      - name: Full test suite (excluding slow full-E2E)
         run: |
           source .venv/bin/activate
-          ruff check --select=F401 core/
-      
-      - name: Layer 3a — Core module alias consistency checks
+          python -m pytest tests -q --ignore=tests/test_e2e_full.py
+
+  e2e-full:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies + FFmpeg
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          python -m venv .venv
+          source .venv/bin/activate
+          pip install --upgrade pip
+          pip install -r requirements.txt pytest ruff
+
+      - name: Full end-to-end suite (HLS transcoding etc.)
         run: |
           source .venv/bin/activate
-          python -m pytest tests/test_helper_direct.py::TestCoreModuleStructure -v
-        
-      - name: Layer 3b — Core module defense chain (no empty dir gaps)
-        run: |
-          source .venv/bin/activate
-          python -m pytest tests/test_helper_direct.py::TestCoreModuleCoverage -v
+          python -m pytest tests/test_e2e_full.py -q
