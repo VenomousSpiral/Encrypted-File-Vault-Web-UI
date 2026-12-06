@@ -7,6 +7,15 @@ Admin-only endpoints for user lifecycle and the export-keys endpoint.
 Kept separate because it has its own concerns from file operations.
 """
 
+import os
+
+import config as _config
+from crypto import encrypt_master_key
+from flask import Response as _Response, jsonify, render_template, request as _request
+from werkzeug.security import generate_password_hash
+
+from .auth import _get_app_state
+
 
 def api_export_keys():
     """Download a .txt file containing encryption info needed to restore/transfer the vault."""
@@ -213,19 +222,3 @@ def api_change_password():
     uk[cu.id] = mk_entry
     
     return jsonify({'success': True})
-
-
-# ── Lazy imports (resolved at runtime inside request handlers) ───────
-
-import config as _config  # noqa: E402, F811 — for VAULT_DIR path resolution  
-def config(): return _config  # noqa: E402, F811
-
-from flask import jsonify as _jsonify, Response as _Response  # noqa: E402, F811 — module-level reference
-from flask import request as _request  # noqa: E402, F811
-def abort(code): return __import__('flask').abort(code)  # noqa: F821 — module-level reference  
-def jsonify(d): return _jsonify(d)
-
-
-from flask import render_template as _render_template  # noqa: E402, F811
-def render_template(tmpl, **kw): return _render_template(tmpl, **kw)
-from .auth import _get_app_state

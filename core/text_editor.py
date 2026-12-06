@@ -4,6 +4,8 @@ Consolidated from: helpers/app_helpers_text.py (editor + read/write/create/edita
 Plus constants for determining which files are editable as text.
 """
 
+import config as _config
+from flask import abort, jsonify, render_template, request as _request
 import io  # noqa: F401
 import os  # noqa: F401 — standard lib, needed for path ops & extensions  
 import uuid
@@ -195,21 +197,3 @@ def api_is_editable(file_id):
     if not f:
         return jsonify({'editable': False})
     return jsonify({'editable': _is_text_editable(dict(f))})
-
-
-# ── Lazy imports (resolved at runtime inside request handlers) ───────
-
-import config as _config  # noqa: E402, F811 — module-level reference
-def config(): return _config  # noqa: E402, F811
-
-from flask import abort as _abort  # noqa: E402, F811
-def abort(code): return _abort(code)
-
-from flask import request as _request  # noqa: E402, F811 — module-level reference  
-
-from flask import jsonify as _jsonify  # noqa: E402, F811
-def jsonify(d): return _jsonify(d)
-
-from flask import render_template as _render_template  # noqa: E402, F811
-def render_template(*args, **kwargs):
-    return _render_template(*args, **kwargs)

@@ -5,12 +5,65 @@ Every function uses top-level imports for Flask objects and lazy internal import
 for shared auth via core.auth._get_master_key / _get_encryptor.
 """
 
-import config as _config  # noqa: E402, F811 — for VAULT_DIR path resolution
-import os  # noqa: F401 — standard lib, available in all functions  
+import mimetypes
+import os
+
+import config as _config
 from flask import request, jsonify
 
 
 # ── JSON API ─────────────────────────────────────────────────────────
+def _validate_parent(cu_id, parent_id):
+    """Return an error message if *parent_id* is not the user's own folder.
+
+    None means root (always valid). Otherwise the target must exist AND be a
+    directory owned by the current user — otherwise files could be orphaned
+    into another user's tree or a nonexistent folder.  Returns None when OK.
+    """
+    if parent_id is None:
+        return None
+    from .auth import _get_master_key
+    from models import get_file
+    p = get_file(parent_id, cu_id, key=_get_master_key())
+    if not p or not p['is_directory']:
+        return 'Destination folder does not exist'
+    return None
+
+
+def _creates_cycle(cu_id, file_id, new_parent):
+    """True when moving *file_id* under *new_parent* would create a cycle.
+
+    Only relevant for directories: moving X into one of its own descendants
+    (X itself or below) detaches the whole subtree from the tree root and can
+    make recursive traversal loop forever.  Walks up the ancestor chain, so it
+    is O(depth).
+    """
+    if new_parent is None:
+        return False
+    from .auth import _get_master_key
+    from models import get_file
+    mk = _get_master_key()
+    try:
+        target_fid = int(file_id)
+    except (TypeError, ValueError):
+        return False
+    seen = set()
+    pid = new_parent
+    while pid is not None and len(seen) < 10_000:
+        if pid in seen:
+            break  # pre-existing loop — stop rather than spin
+        seen.add(pid)
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            break
+        if pid == target_fid:
+            return True
+        row = get_file(pid, cu_id, key=mk)
+        pid = row['parent_id'] if row else None
+    return False
+
+
 def api_list_files():
     from flask_login import current_user as cu  # noqa: F811
     from .auth import _get_master_key
@@ -130,6 +183,9 @@ def api_mkdir():
         return jsonify({'error': 'Name is required'}), 400
     if '/' in name or '\\' in name:
         return jsonify({'error': 'Name cannot contain slashes'}), 400
+    err = _validate_parent(cu.id, parent_id)
+    if err:
+        return jsonify({'error': err}), 400
     try:
         fid = create_file_record(cu.id, parent_id, name, True, key=_get_master_key())
         return jsonify({'id': fid, 'name': name})
@@ -151,6 +207,10 @@ def api_mkdirp():
         return jsonify({'error': 'Name is required'}), 400
     if '/' in name or '\\' in name:
         return jsonify({'error': 'Name cannot contain slashes'}), 400
+
+    err = _validate_parent(cu.id, parent_id)
+    if err:
+        return jsonify({'error': err}), 400
 
     mk = _get_master_key()
     # Check if folder already exists
@@ -179,6 +239,10 @@ def api_upload():
     parent_id = request.form.get('parent_id', None, type=int)
     if 'file' not in request.files:
         return jsonify({'error': 'No file provided'}), 400
+
+    err = _validate_parent(cu.id, parent_id)
+    if err:
+        return jsonify({'error': err}), 400
 
     uploaded = request.files['file']
     if not uploaded.filename:
@@ -252,10 +316,15 @@ def api_move():
     new_parent = data.get('parent_id')      # None ⇒ root
     if fid is None:
         return jsonify({'error': 'File ID required'}), 400
+    err = _validate_parent(cu.id, new_parent)
+    if err:
+        return jsonify({'error': err}), 400
     # Verify ownership
     f = get_file(fid, cu.id, key=_get_master_key())
     if not f:
         return jsonify({'error': 'Not found'}), 404
+    if _creates_cycle(cu.id, fid, new_parent):
+        return jsonify({'error': 'Cannot move a folder into itself or one of its own subfolders'}), 400
     try:
         move_file(fid, new_parent, key=_get_master_key())
         return jsonify({'success': True})
@@ -316,11 +385,14 @@ def api_bulk_move():
     new_parent = data.get('parent_id')      # None ⇒ root
     if not ids or not isinstance(ids, list):
         return jsonify({'error': 'ids array required'}), 400
+    err = _validate_parent(cu.id, new_parent)
+    if err:
+        return jsonify({'error': err}), 400
     mk = _get_master_key()
     moved = 0
     for fid in ids:
         f = get_file(fid, cu.id, key=mk)
-        if not f:
+        if not f or _creates_cycle(cu.id, fid, new_parent):
             continue
         try:
             move_file(fid, new_parent, key=mk)

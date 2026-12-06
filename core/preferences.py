@@ -7,6 +7,10 @@ Both share the same get_user_preferences/set_user_preferences DB call patterns
 and use _get_master_key for decryption operations.
 """
 
+import config as _config
+from flask import Response as _Response, abort, jsonify, render_template, request as _request
+
+from .auth import _get_encryptor, _get_master_key
 import os  # noqa: F401 — standard lib, needed for path ops & extensions
 from models import (  # noqa: E402, F811
     get_file as _get_file, set_cbz_preferences, get_cbz_preferences,
@@ -294,22 +298,3 @@ def api_set_cbz_prefs(file_id):
         set_cbz_preferences(cu.id, file_id, key=mk, **allowed)
 
     return jsonify({'success': True})
-
-
-# ── Lazy imports (resolved at runtime inside request handlers) ───────
-
-import config as _config  # noqa: E402, F811 — for VAULT_DIR path resolution
-
-from flask import jsonify as _jsonify  # noqa: E402, F811 — module-level reference
-from .auth import _get_master_key, _get_encryptor  # noqa: E402, F811
-
-def abort(code): return __import__('flask').abort(code)  # noqa: F821 — module-level reference  
-def jsonify(d): return _jsonify(d)
-
-
-from flask import Response as _Response, render_template as _render_template  # noqa: E402, F811
-from flask import request as _request  # noqa: E402, F811
-
-def render_template(tmpl, **kw):
-    """Lazy import wrapper for Flask's render_template."""
-    return _render_template(tmpl, **kw)

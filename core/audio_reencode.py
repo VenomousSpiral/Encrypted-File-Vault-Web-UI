@@ -1,4 +1,4 @@
-"""Audio cache + re-encoding tasks consolidated in one module.
+"""Audio cache + re-encoding tasks consolidated into one module.
 
 Consolidated from: helpers/_audio_cache.py (cache management, status, jobs)
 + helpers/_reencode_tasks.py (overwrite audio, batch re-encode dir).
@@ -6,6 +6,12 @@ Consolidated from: helpers/_audio_cache.py (cache management, status, jobs)
 Tightly coupled: both deal with transcoded media lifecycle — caching and 
 re-encoding are two sides of the same coin.
 """
+
+import os
+
+import config as _config
+from flask import abort, jsonify
+from models import get_audio_cache_info
 
 
 # ── Audio cache management (from helpers/_audio_cache.py) ───────────
@@ -26,7 +32,7 @@ def api_get_audio_cache(file_id):
 
 def api_clear_audio_cache(file_id):
     """Delete all cached audio for a specific file."""
-    from models import clear_audio_cache  # noqa: F811  
+    from models import get_file, clear_audio_cache  # noqa: F811  
     from flask_login import current_user as cu  # noqa: F811
     from .auth import _get_master_key as gmk
 
@@ -236,17 +242,3 @@ def api_reencode_clear():
 
     cleared = clear_finished_jobs()
     return jsonify({'success': True, 'cleared': cleared})
-
-
-# ── Lazy imports (resolved at runtime inside request handlers) ───────
-
-import config as _config  # noqa: E402, F811 — for VAULT_DIR path resolution  
-def config(): return _config  # noqa: E402, F811
-
-from flask import jsonify as _jsonify  # noqa: E402, F811 — module-level reference
-
-def abort(code): return __import__('flask').abort(code)  # noqa: F821 — module-level reference  
-def jsonify(d): return _jsonify(d)
-
-
-from models import get_audio_cache_info  # noqa: E402, F811

@@ -6,6 +6,9 @@ Consolidated from: helpers/app_helpers_streaming.py (stream_file, download_file,
 Single responsibility: serving files to client — both regular streaming and HLS are file-serving.
 """
 
+import config as _config
+from flask import Response, abort, jsonify, request as _request
+from zipstream import ZIP_DEFLATED, ZipStream
 import logging as _logging
 import math as _math
 import os as _os
@@ -200,7 +203,7 @@ def _get_or_start_session(file_id):
                            cached_tracks=cached_tracks,
                            overwrite_callback=overwrite_cb)
     if sess is None:
-        return _abort(500)
+        return abort(500)
     return sess
 
 
@@ -422,18 +425,3 @@ def _encode_content_disposition(name: str) -> str:
     except UnicodeEncodeError:
         utf8_name = _urllib_parse.quote(name)
         return f'attachment; filename=""; filename*=UTF-8\'{utf8_name}'
-
-
-# ── Lazy imports (resolved at runtime inside request handlers) ───────
-
-from flask import request as _request  # noqa: E402, F811 — module-level reference
-
-import config as _config  # noqa: E402, F811
-from zipstream import ZipStream, ZIP_DEFLATED  # noqa: E402, F811 — lazy third-party lib for streaming + HLS
-
-from flask import abort as _abort  # noqa: E402, F811
-def abort(code): return _abort(code)
-
-from flask import Response  # noqa: E402, F811
-from flask import jsonify as _jsonify  # noqa: E402, F811
-def jsonify(d): return _jsonify(d)

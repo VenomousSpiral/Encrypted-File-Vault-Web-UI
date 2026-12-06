@@ -7,7 +7,7 @@ All media-related operations together — sibling navigation, random sibling,
 player page, explorer page, recursive collection, and file categorization.
 """
 
-
+from flask import abort, jsonify, render_template, request as _request
 # ── Media category/sort utilities (from helpers/app_helpers_media) ────────────
 
 def _media_category(mime: str) -> str:
@@ -94,7 +94,7 @@ def api_siblings(file_id):
 
     cat = media_category(f.get('mime_type'))
 
-    raw_sort = request().args.get('sort_by', '').strip()
+    raw_sort = _request.args.get('sort_by', '').strip()
     if raw_sort in ('name', 'recent', 'added', 'size'):
         sort_by = raw_sort
     else:
@@ -103,10 +103,10 @@ def api_siblings(file_id):
         if sort_by not in ('name', 'recent', 'added', 'size'):
             sort_by = 'name'
 
-    raw_recurse = request().args.get('recurse', '').strip()
+    raw_recurse = _request.args.get('recurse', '').strip()
     do_recurse = False if raw_recurse in ('0', 'no', 'false') else True
 
-    root_raw = request().args.get('root', None)
+    root_raw = _request.args.get('root', None)
     root_id = f['parent_id']
     if root_raw is not None:
         root_id = None if root_raw in ('null', '') else int(root_raw)
@@ -157,10 +157,10 @@ def api_random_sibling(file_id):
 
     cat = media_category(f.get('mime_type'))
 
-    raw_recurse = request().args.get('recurse', '').strip()
+    raw_recurse = _request.args.get('recurse', '').strip()
     do_recurse = True if raw_recurse not in ('0', 'no', 'false') else False
 
-    root_raw = request().args.get('root', None)
+    root_raw = _request.args.get('root', None)
     root_id = f['parent_id']
     if root_raw is not None:
         root_id = None if root_raw in ('null', '') else int(root_raw)
@@ -214,14 +214,3 @@ def player_page(file_id):
     vprefs = get_video_preferences(uid, file_id, key=mk)
     
     return render_template('player.html', file=dict(f), prefs=prefs, vprefs=vprefs)
-
-
-# ── Lazy Flask global wrappers for request handlers ────────────────
-
-from flask import jsonify as _jsonify, render_template as _render_template  # noqa: E402, F811 — module-level reference
-def abort(code): return __import__('flask').abort(code)  # noqa: F821 — module-level reference  
-def jsonify(d): return _jsonify(d)
-request = lambda: __import__('flask').request
-def render_template(tmpl, **kw):
-    """Lazy import wrapper for Flask's render_template."""
-    return _render_template(tmpl, **kw)

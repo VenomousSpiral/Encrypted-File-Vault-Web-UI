@@ -16,6 +16,13 @@ Module organization:
 Backward compat aliases — old helpers/ names still work during transition.
 """
 
+# Import every submodule so `core.<name>` attribute access always works,
+# regardless of which module happened to be imported first elsewhere.
+from . import (  # noqa: F401
+    auth, files_api, streaming, media_player, text_editor,
+    audio_reencode, preferences, users_api,
+)
+
 # ── Auth (moved from app.py global scope → core/auth) ───────────────
 from .auth import _get_master_key, _get_encryptor, admin_required  # noqa: F401
 
