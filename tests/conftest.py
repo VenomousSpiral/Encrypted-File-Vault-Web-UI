@@ -21,7 +21,11 @@ def make_test_client(data_dir):
     
     # Also clear helper modules that import from app
     for m in list(_sys.modules.keys()):
-        if m.startswith('helpers.') or m == '_cbz_reader':
+        if (m.startswith('helpers.') or m == '_cbz_reader'
+                or m == 'core' or m.startswith('core.')
+                or m == 'transcoder'):
+            # core.* and transcoder hold references to models/app objects;
+            # stale copies would bind tests to an old DATA_DIR/DB connection.
             del _sys.modules[m]
 
     # Set DATA_DIR before any imports  
@@ -100,7 +104,9 @@ def client_and_file_id(tmp_path):
     if 'DATA_DIR' in _os.environ:
         del _os.environ['DATA_DIR']
     for mod_name in list(_sys.modules.keys()):
-        if any(kw in mod_name for kw in ('config', 'models', 'app')):
+        if (any(kw in mod_name for kw in ('config', 'models', 'app'))
+                or mod_name == 'core' or mod_name.startswith('core.')
+                or mod_name == 'transcoder'):
             del _sys.modules[mod_name]
 
     import shutil as _shutil
@@ -145,3 +151,32 @@ def client_and_file_id(tmp_path):
     original_modified = info_resp.get_json()['modified_at']
 
     yield (client, file_id), original_modified
+
+
+# ── Legacy compatibility (pre-refactor helpers.test_helpers.setup_client) ───────
+
+import atexit as _atexit
+import shutil as _shutil_legacy
+import tempfile as _tempfile
+
+_LEGACY_TMP_DIRS: list = []
+
+
+def setup_client():
+    """No-arg test client with its own isolated temp DATA_DIR.
+
+    Restored API from the old helpers/test_helpers.py so legacy tests that
+    call ``setup_client()`` keep working after the core/ refactor.
+    Temp dirs are removed when the pytest process exits.
+    """
+    d = _tempfile.mkdtemp(prefix='vault_test_')
+    _LEGACY_TMP_DIRS.append(d)
+    return make_test_client(d)
+
+
+def _cleanup_legacy_tmp_dirs():
+    for d in _LEGACY_TMP_DIRS:
+        _shutil_legacy.rmtree(d, ignore_errors=True)
+
+
+_atexit.register(_cleanup_legacy_tmp_dirs)

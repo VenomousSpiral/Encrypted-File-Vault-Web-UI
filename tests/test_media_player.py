@@ -336,7 +336,7 @@ class TestSiblingsSortBySize:
         r1 = c.post('/api/create-text', json={'name': 'small.txt', 'parent_id': None})
         fid_small = r1.get_json()['id']
 
-        import _json as j; resp2 = c.put(f'/api/file/{fid_small}/text', json={'content': 'x' * 50})
+        resp2 = c.put(f'/api/file/{fid_small}/text', json={'content': 'x' * 50})
 
         r2 = c.post('/api/create-text', json={'name': 'medium.md', 'parent_id': None})
         

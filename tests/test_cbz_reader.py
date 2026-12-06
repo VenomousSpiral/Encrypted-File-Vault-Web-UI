@@ -1,5 +1,4 @@
 """CBZ reader tests — page listing, image extraction, preferences."""
-import sys
 
 import io as _io
 import zipfile as _zipfile
@@ -9,7 +8,7 @@ class TestCbzPages:
     """Test CBZ page counting endpoint."""
 
     def test_pages_endpoint_returns_count(self):
-        from helpers.test_helpers import setup_client as _sc
+        from tests.conftest import setup_client as _sc
         c = _sc()
 
         # Create a CBZ file (zip with images)  
@@ -40,7 +39,7 @@ class TestCbzImageExtraction:
     """Test extracting individual page images from CBZ."""
 
     def test_cbz_image_endpoint(self):
-        from helpers.test_helpers import setup_client as _sc  
+        from tests.conftest import setup_client as _sc  
         c = _sc()
 
         # Create a CBZ file 
@@ -65,7 +64,7 @@ class TestCbzImageNotFound:
     """Test CBZ image extraction for invalid page numbers."""
 
     def test_cbz_image_page_not_found(self):  
-        from helpers.test_helpers import setup_client as _sc  
+        from tests.conftest import setup_client as _sc  
         c = _sc()
 
         # Create a 1-page CBZ 
@@ -90,7 +89,7 @@ class TestCbzPrefsGetSet:
     """Test CBZ reader preferences endpoint."""
 
     def test_cbz_prefs_get_and_set(self):  
-        from helpers.test_helpers import setup_client as _sc  
+        from tests.conftest import setup_client as _sc  
         c = _sc()
 
         # Get default prefs — should return 200 or vault locked 
@@ -102,7 +101,7 @@ class TestCbzNonexistent:
     """Test CBZ endpoint for non-existent file."""
 
     def test_cbz_pages_nonexistent(self):  
-        from helpers.test_helpers import setup_client as _sc
+        from tests.conftest import setup_client as _sc
         c = _sc()  
 
         # Request pages for nonexistent file 
@@ -114,7 +113,7 @@ class TestCbzImageNegativePage:
     """Test CBZ image endpoint with negative page number."""
 
     def test_cbz_image_negative_page(self):  
-        from helpers.test_helpers import setup_client as _sc
+        from tests.conftest import setup_client as _sc
         c = _sc()  
 
         # Create a 1-page CBZ 
@@ -139,7 +138,7 @@ class TestCbzMultipleImageFormats:
     """Test CBZ with multiple image formats."""  
 
     def test_cbz_detects_multiple_formats(self): 
-        from helpers.test_helpers import setup_client as _sc
+        from tests.conftest import setup_client as _sc
         c = _sc()
 
         # Create a multi-format CBZ  

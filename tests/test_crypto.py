@@ -21,12 +21,9 @@ if sys_path not in __import__('sys').path:
 from core.auth import _get_master_key  # noqa: F401
 
 from crypto import (  # noqa: E402
-    HEADER_FORMAT,
-    MAGIC,
     NONCE_SIZE,
     SALT_SIZE,
     TAG_SIZE,
-    VERSION,
     ChunkEncryptor,
     decrypt_blob,
     decrypt_master_key,

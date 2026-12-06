@@ -1864,9 +1864,9 @@ class TestBulkMoveNonexistentTarget:
 
         resp = c.post('/api/bulk-move', data=_json.dumps({
             'ids': [resp_upload.get_json()['id']],
-            'parent_id': 99999,  # nonexistent parent.
+            'parent_id': 99999,  # nonexistent parent — must be rejected.
         }), content_type='application/json')
-        assert resp.status_code == 200
+        assert resp.status_code == 400
 
 
 
@@ -2615,7 +2615,7 @@ class TestBulkMoveNonexistentTarget:
 
         resp = c.post('/api/bulk-move', data=_json.dumps({
             'ids': [resp_upload.get_json()['id']],
-            'parent_id': 99999,  # nonexistent parent.
+            'parent_id': 99999,  # nonexistent parent — must be rejected.
         }), content_type='application/json')
-        assert resp.status_code == 200
+        assert resp.status_code == 400
 

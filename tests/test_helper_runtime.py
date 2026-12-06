@@ -12,9 +12,7 @@ Run standalone: pytest tests/test_helper_runtime.py -v
 """
 
 import ast
-import importlib
 import os
-import re
 import sys
 
 
@@ -162,7 +160,6 @@ class TestPageRenderFunctions:
         `'current_user' in dir()` guard → always returned empty prefs →
         show_dir_size always False regardless of settings.
         """
-        import flask_login as fl
         
         # Clear module cache to get fresh state  
         for mod_name in list(sys.modules.keys()):
@@ -250,14 +247,12 @@ class TestRouteDataCorrectness:
         undefined, causing prefs={} → show_dir_size always False.
         The fix imports flask_login properly and reads real prefs.
         """
-        import flask_login as fl
         
         # Clear cache  
         for mod_name in list(sys.modules.keys()):
             if 'app_helpers_media_player' in mod_name:
                 del sys.modules[mod_name]
         
-        from core.media_player import explorer_page
         
         source = open(os.path.join('core/media_player.py')).read()
         

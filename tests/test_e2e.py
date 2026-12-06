@@ -5,7 +5,6 @@ particularly the modified_at field after text edits (the behavior change from ou
 """
 
 import os as _os
-from pathlib import Path
 
 import pytest
 

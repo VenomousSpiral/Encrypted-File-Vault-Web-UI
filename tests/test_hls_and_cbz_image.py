@@ -1,7 +1,6 @@
 """E2E tests for CBZ image serving and HLS transcoder playlist endpoints."""
 from io import BytesIO
 
-import json as _json
 import zipfile as _zipfile
 
 

@@ -4,7 +4,6 @@ import json as _json
 import sys
 
 import json as _json
-from pathlib import Path
 
 
 class TestUploadVariousContentTypes:

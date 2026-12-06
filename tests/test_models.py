@@ -3,7 +3,6 @@
 import os as _os  # noqa: A001
 from pathlib import Path
 
-import pytest
 
 # Import the functions we need from models (no DB setup required)
 sys_path = str(Path(__file__).resolve().parent.parent)
