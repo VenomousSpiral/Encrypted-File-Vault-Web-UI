@@ -116,12 +116,18 @@ async function processQueue() {
 
 function uploadOne(file, parentId) {
     return new Promise((resolve) => {
-        const fd = new FormData();
-        fd.append('file', file);
-        if (parentId !== null && parentId !== undefined) fd.append('parent_id', parentId);
-
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/upload');
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+        xhr.setRequestHeader('X-File-Type', file.type || 'application/octet-stream');
+        xhr.setRequestHeader(
+            'X-CSRF-Token',
+            document.querySelector('meta[name="csrf-token"]')?.content || ''
+        );
+        if (parentId !== null && parentId !== undefined) {
+            xhr.setRequestHeader('X-Parent-ID', parentId);
+        }
 
         xhr.upload.onprogress = e => {
             if (!e.lengthComputable) return;
@@ -141,7 +147,7 @@ function uploadOne(file, parentId) {
             resolve();
         };
         xhr.onerror = () => { showToast('Upload network error', 'error'); resolve(); };
-        xhr.send(fd);
+        xhr.send(file);
     });
 }
 

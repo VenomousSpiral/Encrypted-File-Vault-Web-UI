@@ -290,6 +290,24 @@ class TestChunkEncryptor:
             decrypted_chunks = b"".join(enc.decrypt_full(str(vault_path)))
             assert decrypted_chunks == b""
 
+        def test_stream_without_known_size(self, tmp_path: Path, key):
+            plaintext = os.urandom(4096 + 37)
+            enc = ChunkEncryptor(key, 1024)
+            vault_path = tmp_path / "unknown-size.enc"
+
+            size = enc.encrypt_stream(
+                io.BytesIO(plaintext), str(vault_path), None)
+
+            assert size == len(plaintext)
+            assert b"".join(enc.decrypt_full(str(vault_path))) == plaintext
+
+        def test_rejects_stream_shorter_than_declared(self, tmp_path: Path, key):
+            enc = ChunkEncryptor(key, 1024)
+            vault_path = tmp_path / "truncated.enc"
+
+            with pytest.raises(ValueError, match='ended before declared'):
+                enc.encrypt_stream(io.BytesIO(b'short'), str(vault_path), 10)
+
     # Range decryption (for HTTP Range / seeking)
     @pytest.mark.forked
     class TestRangeDecryption:

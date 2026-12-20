@@ -9,6 +9,48 @@ import json as _json
 class TestUploadVariousContentTypes:
     """Test uploading files with various content types and sizes."""
 
+    def test_raw_stream_upload_is_encrypted_at_rest(self, e2e_client):
+        import os
+        from pathlib import Path
+
+        payload = os.urandom(8192)
+        response = e2e_client.post(
+            '/api/upload',
+            data=payload,
+            content_type='application/octet-stream',
+            headers={
+                'X-File-Name': 'streamed%20movie.bin',
+                'X-File-Type': 'application/octet-stream',
+            },
+        )
+        assert response.status_code == 200, response.data
+        uploaded = response.get_json()
+        assert uploaded['name'] == 'streamed movie.bin'
+
+        downloaded = e2e_client.get(f"/download/{uploaded['id']}")
+        assert downloaded.status_code == 200
+        assert downloaded.data == payload
+
+        vault_dir = Path(os.environ['DATA_DIR']) / 'vault'
+        assert all(payload not in path.read_bytes()
+                   for path in vault_dir.iterdir() if path.is_file())
+
+    def test_production_upload_rejects_multipart(self, e2e_client):
+        app = e2e_client.application
+        app.config['TESTING'] = False
+        try:
+            with e2e_client.session_transaction() as session:
+                csrf_token = session['csrf_token']
+            response = e2e_client.post(
+                '/api/upload',
+                data={'file': (BytesIO(b'plaintext'), 'file.txt')},
+                content_type='multipart/form-data',
+                headers={'X-CSRF-Token': csrf_token},
+            )
+        finally:
+            app.config['TESTING'] = True
+        assert response.status_code == 415
+
     def test_upload_text_file(self, client_and_file_id):
         (client, file_id), _ = client_and_file_id
 

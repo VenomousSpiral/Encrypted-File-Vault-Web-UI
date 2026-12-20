@@ -6,6 +6,8 @@ ENV/
 .env/
 test_venv/
 .*_venv/
+*_venv*/
+.venv*/
 
 *.pyc
 __pycache__/

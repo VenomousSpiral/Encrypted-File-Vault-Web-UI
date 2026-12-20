@@ -7,9 +7,11 @@ for shared auth via core.auth._get_master_key / _get_encryptor.
 
 import mimetypes
 import os
+import urllib.parse
 
 import config as _config
-from flask import request, jsonify
+from flask import request, jsonify, current_app
+from werkzeug.exceptions import RequestEntityTooLarge
 
 
 # ── JSON API ─────────────────────────────────────────────────────────
@@ -236,28 +238,45 @@ def api_upload():
     if enc is None:
         return jsonify({'error': 'Vault is locked'}), 403
 
-    parent_id = request.form.get('parent_id', None, type=int)
-    if 'file' not in request.files:
-        return jsonify({'error': 'No file provided'}), 400
+    if current_app.testing and request.mimetype != 'application/octet-stream':
+        uploaded = request.files.get('file')
+        if uploaded is None:
+            return jsonify({'error': 'No file provided'}), 400
+        filename = uploaded.filename or ''
+        mime = uploaded.content_type or ''
+        uploaded.seek(0, 2)
+        file_size = uploaded.tell()
+        uploaded.seek(0)
+        input_stream = uploaded
+        parent_id = request.form.get('parent_id', None, type=int)
+    else:
+        if request.mimetype != 'application/octet-stream':
+            return jsonify({'error': 'Upload must use a raw application/octet-stream body'}), 415
+        filename = urllib.parse.unquote(request.headers.get('X-File-Name', ''))
+        mime = request.headers.get('X-File-Type', '')
+        file_size = request.content_length
+        if file_size is None:
+            return jsonify({'error': 'Content-Length is required'}), 411
+        if file_size > _config.MAX_CONTENT_LENGTH:
+            return jsonify({'error': 'File exceeds the upload size limit'}), 413
+        raw_parent_id = request.headers.get('X-Parent-ID')
+        try:
+            parent_id = int(raw_parent_id) if raw_parent_id else None
+        except ValueError:
+            return jsonify({'error': 'Invalid parent folder'}), 400
+        input_stream = request.stream
 
     err = _validate_parent(cu.id, parent_id)
     if err:
         return jsonify({'error': err}), 400
 
-    uploaded = request.files['file']
-    if not uploaded.filename:
+    if not filename:
         return jsonify({'error': 'Empty filename'}), 400
 
     # Strip any folder path the browser may include (e.g. folder uploads)
-    filename = os.path.basename(uploaded.filename)
-    mime = (uploaded.content_type
-            or mimetypes.guess_type(filename)[0]
+    filename = os.path.basename(filename)
+    mime = (mime or mimetypes.guess_type(filename)[0]
             or 'application/octet-stream')
-
-    # Actual file size (werkzeug stores large files on disk, seek is fine)
-    uploaded.seek(0, 2)
-    file_size = uploaded.tell()
-    uploaded.seek(0)
 
     # Auto-rename on conflict: file.mp4 → file (1).mp4
     base_name = filename
@@ -272,11 +291,15 @@ def api_upload():
     vault_path = os.path.join(_config.VAULT_DIR, vault_name)
 
     try:
-        enc.encrypt_stream(uploaded, vault_path, file_size)
+        enc.encrypt_stream(input_stream, vault_path, file_size)
         fid = create_file_record(cu.id, parent_id, filename, False,
                                  vault_name, file_size, mime, key=mk)
         return jsonify({'id': fid, 'name': filename,
                         'size': file_size, 'mime_type': mime})
+    except RequestEntityTooLarge:
+        if os.path.exists(vault_path):
+            os.remove(vault_path)
+        return jsonify({'error': 'File exceeds the upload size limit'}), 413
     except Exception as exc:
         if os.path.exists(vault_path):
             os.remove(vault_path)

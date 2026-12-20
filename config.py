@@ -43,8 +43,9 @@ CHUNK_SIZE = int(os.environ.get('CHUNK_SIZE_MB', '1')) * 1024 * 1024
 # Allow uploads up to 100 GB
 MAX_CONTENT_LENGTH = int(os.environ.get('MAX_UPLOAD_GB', '100')) * 1024 * 1024 * 1024
 
-# Temp directory for HLS transcoding (set to /dev/shm for RAM-only)
-TEMP_DIR = _resolve_path('TEMP_DIR')
+# HLS scratch files contain plaintext media, so default to Linux tmpfs.
+TEMP_DIR = _resolve_path('TEMP_DIR') or (
+    '/dev/shm' if os.name == 'posix' and os.path.isdir('/dev/shm') else '')
 
 # FFmpeg / ffprobe paths (leave blank to use system PATH)
 FFMPEG_PATH = os.environ.get('FFMPEG_PATH', '') or 'ffmpeg'

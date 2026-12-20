@@ -5,9 +5,9 @@ Architecture
 ────────────
   • Original encrypted file is the ONLY permanent storage.
   • When a video is played, a temporary *session* is created:
-      decrypt source → ffprobe → spawn FFmpeg → serve segments from temp.
-  • Segments are plain .ts files in a temp dir (RAM-disk recommended).
-  • No segments are ever encrypted or stored in the DB.
+      serve encrypted byte ranges to ffprobe/FFmpeg → encrypt finished segments.
+  • Plaintext source chunks and HLS segments exist only in RAM.
+  • Temporary HLS segments are encrypted before being written to persistent storage.
   • Sessions auto-expire after inactivity and all temp files are wiped.
   • Downloads bypass HLS entirely — the original is streamed/decrypted.
 """
@@ -16,12 +16,15 @@ import json
 import logging
 import math
 import os
+import secrets
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 import config
 
@@ -50,21 +53,206 @@ def _ffprobe(path: str) -> dict:
     ]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if r.returncode:
-        raise RuntimeError(f'ffprobe failed: {r.stderr[:500]}')
+        detail = r.stderr[:500]
+        if path.startswith('http://127.0.0.1:'):
+            detail = detail.replace(path, '[range-source]')
+        raise RuntimeError(f'ffprobe failed: {detail}')
     return json.loads(r.stdout)
 
 
-def _tmpfs_free(path: str) -> int | None:
-    """Return free bytes on the filesystem containing *path*, or None."""
+def _is_tmpfs(path: str) -> bool:
+    """Return whether *path* is on a Linux tmpfs mount."""
     try:
-        st = os.statvfs(path)
-        return st.f_bavail * st.f_frsize
+        target = os.path.realpath(path)
+        best_mount = ''
+        best_type = ''
+        with open('/proc/mounts', encoding='utf-8') as mounts:
+            for line in mounts:
+                fields = line.split()
+                if len(fields) < 3:
+                    continue
+                mountpoint = (fields[1].replace('\\040', ' ')
+                              .replace('\\011', '\t')
+                              .replace('\\134', '\\'))
+                if (mountpoint == '/'
+                        or target == mountpoint
+                        or target.startswith(mountpoint.rstrip('/') + '/')):
+                    if len(mountpoint) > len(best_mount):
+                        best_mount = mountpoint
+                        best_type = fields[2]
+        return best_type == 'tmpfs'
+    except OSError:
+        return False
+
+
+class _RangeRequestHandler(BaseHTTPRequestHandler):
+    """Serve authenticated-by-token plaintext byte ranges over loopback only."""
+
+    def do_HEAD(self):
+        self._serve(send_body=False)
+
+    def do_GET(self):
+        self._serve(send_body=True)
+
+    def log_message(self, _format, *_args):
+        return
+
+    def _serve(self, send_body: bool):
+        token = urlsplit(self.path).path.lstrip('/')
+        source = self.server.sources.get(token)
+        if source is None:
+            self.send_error(404)
+            return
+        vault_path, encryptor, file_size = source
+
+        start, end = 0, file_size - 1
+        range_header = self.headers.get('Range')
+        status = 200
+        if range_header:
+            parsed = self._parse_range(range_header, file_size)
+            if parsed is None:
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{file_size}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            start, end = parsed
+            status = 206
+
+        length = max(0, end - start + 1)
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Length', str(length))
+        self.send_header('Cache-Control', 'no-store')
+        if status == 206:
+            self.send_header(
+                'Content-Range', f'bytes {start}-{end}/{file_size}')
+        self.end_headers()
+        if not send_body or length == 0:
+            return
+
+        try:
+            for chunk in encryptor.decrypt_range(vault_path, start, end):
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    @staticmethod
+    def _parse_range(value: str, file_size: int) -> tuple[int, int] | None:
+        if file_size == 0 or not value.startswith('bytes=') or ',' in value:
+            return None
+        first, separator, last = value[6:].partition('-')
+        if not separator:
+            return None
+        try:
+            if not first:
+                suffix_length = int(last)
+                if suffix_length <= 0:
+                    return None
+                start = max(file_size - suffix_length, 0)
+                end = file_size - 1
+            else:
+                start = int(first)
+                end = int(last) if last else file_size - 1
+        except ValueError:
+            return None
+        if start < 0 or start >= file_size or end < start:
+            return None
+        return start, min(end, file_size - 1)
+
+
+class _RangeSourceServer:
+    """Expose encrypted vault files as seekable, loopback-only plaintext URLs."""
+
+    def __init__(self):
+        self.sources = {}
+        self._lock = threading.Lock()
+        self._server = ThreadingHTTPServer(
+            ('127.0.0.1', 0), _RangeRequestHandler)
+        self._server.daemon_threads = True
+        self._server.sources = self.sources
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def add(self, vault_path: str, encryptor) -> str:
+        with open(vault_path, 'rb') as encrypted:
+            _, file_size = encryptor.read_header(encrypted)
+        token = secrets.token_urlsafe(32)
+        with self._lock:
+            self.sources[token] = (vault_path, encryptor, file_size)
+        return f'http://127.0.0.1:{self._server.server_port}/{token}'
+
+    def redact(self, text: str) -> str:
+        with self._lock:
+            for token in self.sources:
+                text = text.replace(token, '[range-source]')
+        return text
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=2)
+
+
+def _encrypt_process_output(command: list[str], encryptor,
+                            encrypted_path: str, timeout: float) -> int:
+    """Run FFmpeg with stdout encrypted directly to *encrypted_path*."""
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    stderr_tail = bytearray()
+    timed_out = threading.Event()
+
+    def drain_stderr():
+        while True:
+            chunk = process.stderr.read(65536)
+            if not chunk:
+                return
+            stderr_tail.extend(chunk)
+            if len(stderr_tail) > 65536:
+                del stderr_tail[:-65536]
+
+    def kill_on_timeout():
+        timed_out.set()
+        process.kill()
+
+    stderr_thread = threading.Thread(target=drain_stderr, daemon=True)
+    stderr_thread.start()
+    timer = threading.Timer(timeout, kill_on_timeout)
+    timer.start()
+    try:
+        output_size = encryptor.encrypt_stream(
+            process.stdout, encrypted_path, None)
+        process.stdout.close()
+        return_code = process.wait()
+        stderr_thread.join()
+        if timed_out.is_set():
+            raise TimeoutError('FFmpeg process timed out')
+        if return_code:
+            detail = stderr_tail.decode('utf-8', errors='replace')[-1000:]
+            for argument in command:
+                if argument.startswith('http://127.0.0.1:'):
+                    detail = detail.replace(argument, '[range-source]')
+            raise RuntimeError(
+                f'FFmpeg exited with status {return_code}: {detail}')
+        return output_size
     except Exception:
-        return None
-
-
-def _fmt_gb(b: int) -> str:
-    return f'{b / (1024**3):.1f} GB'
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        try:
+            os.remove(encrypted_path)
+        except FileNotFoundError:
+            pass
+        raise
+    finally:
+        timer.cancel()
+        if process.stdout and not process.stdout.closed:
+            process.stdout.close()
+        if process.stderr:
+            process.stderr.close()
+        stderr_thread.join(timeout=2)
 
 
 # ── HLS session ──────────────────────────────────────────────────────
@@ -74,20 +262,22 @@ class HLSSession:
     Life-cycle
     ──────────
     1.  Created by :func:`get_session` on first player request.
-    2.  Background thread decrypts → probes → spawns FFmpeg processes.
-    3.  Each segment request returns the .ts straight from the temp dir
-        (blocking briefly if FFmpeg hasn't written it yet).
+    2.  Background thread serves source byte ranges → probes → spawns FFmpeg.
+    3.  Completed HLS segments are encrypted to a temporary on-disk cache.
+        Segment requests decrypt one segment in memory.
     4.  After *SESSION_TIMEOUT* of inactivity the session is reaped:
         FFmpeg killed, temp dir wiped.
     """
 
     def __init__(self, file_id: int):
         self.file_id = file_id
-        _base = config.TEMP_DIR or None
-        if _base:
-            os.makedirs(_base, exist_ok=True)
+        _base = config.TEMP_DIR or tempfile.gettempdir()
+        os.makedirs(_base, exist_ok=True)
+        if not _is_tmpfs(_base):
+            raise RuntimeError(
+                f'HLS TEMP_DIR must be on tmpfs to avoid plaintext on disk: {_base}')
         self.temp_dir = tempfile.mkdtemp(prefix='evlt_', dir=_base)
-        self.source_path = os.path.join(self.temp_dir, 'source')
+        self.source_path = ''
 
         self.duration: float = 0.0
         self.segment_count: int = 0
@@ -107,7 +297,13 @@ class HLSSession:
         self._procs: list[subprocess.Popen] = []
         self._ffmpeg_pending = 0          # count of running FFmpeg procs
         self._ffmpeg_lock = threading.Lock()
-        self._source_deleted = False       # set after source cleanup
+        self._segment_lock = threading.Lock()
+        self._segment_stop = threading.Event()
+        self._encrypted_segments: dict[str, str] = {}
+        self._segment_cache_dir: str | None = None
+        self._segment_thread: threading.Thread | None = None
+        self._segment_error: str | None = None
+        self._source_deleted = False       # set after source processing completes
         self._cleaned_up = False           # set by cleanup() — blocks post-mortem work
         self._audio_spawned: set[int] = set()  # tracks that have FFmpeg running/done
         self._audio_spawn_lock = threading.Lock()
@@ -120,8 +316,9 @@ class HLSSession:
         # Audio cache config (set by start())
         self._cache_mode: str = 'keep'
         self._cached_tracks: dict[int, str] = {}  # tidx → vault_filename
-        self._cached_audio_paths: dict[int, str] = {}  # tidx → temp .m4a path
+        self._cached_audio_paths: dict[int, str] = {}  # tidx → encrypted range URL
         self._encryptor = None
+        self._range_source: _RangeSourceServer | None = None
         self._vault_filename: str = ''
         self._overwrite_callback = None
 
@@ -155,6 +352,11 @@ class HLSSession:
         self._cache_mode = cache_mode
         self._cached_tracks = cached_tracks or {}
         self._overwrite_callback = overwrite_callback
+        self._segment_cache_dir = tempfile.mkdtemp(
+            prefix='.hls-', dir=config.VAULT_DIR)
+        self._segment_thread = threading.Thread(
+            target=self._encrypt_completed_segments, daemon=True)
+        self._segment_thread.start()
         threading.Thread(target=self._init,
                          args=(encryptor, vault_filename, preferred_audio_lang, preferred_audio_idx, preferred_subtitle_idx),
                          daemon=True).start()
@@ -202,44 +404,16 @@ class HLSSession:
         try:
             vault_path = os.path.join(config.VAULT_DIR, vault_filename)
 
-            # 1. Decrypt with progress
-            self.init_stage = 'decrypting'
-            logger.info('[HLS %d] Decrypting source…', self.file_id)
-            with open(vault_path, 'rb') as f:
-                _, original_size = encryptor.read_header(f)
-            self.file_size = original_size
-            self.bytes_decrypted = 0
+            # FFmpeg can seek through this loopback source; only requested
+            # encrypted chunks are decrypted, without a plaintext source file.
+            self.init_stage = 'probing'
+            logger.info('[HLS %d] Opening encrypted range source…', self.file_id)
+            self._range_source = _RangeSourceServer()
+            self.source_path = self._range_source.add(vault_path, encryptor)
+            with open(vault_path, 'rb') as encrypted:
+                _, self.file_size = encryptor.read_header(encrypted)
 
-            # Pre-check: is there plausibly enough space?
-            _base = config.TEMP_DIR or self.temp_dir
-            free = _tmpfs_free(_base)
-            if free is not None:
-                needed = original_size * 2  # source + segments
-                logger.info('[HLS %d] tmpfs free: %s, file: %s, need ~%s',
-                            self.file_id, _fmt_gb(free),
-                            _fmt_gb(original_size), _fmt_gb(needed))
-                if free < original_size:
-                    raise RuntimeError(
-                        f'Not enough space in tmpfs: {_fmt_gb(free)} free '
-                        f'but file is {_fmt_gb(original_size)}. '
-                        f'Increase TMPFS_SIZE (need ~{_fmt_gb(needed)}).')
-
-            with open(self.source_path, 'wb') as out:
-                for chunk in encryptor.decrypt_full(vault_path):
-                    try:
-                        out.write(chunk)
-                    except OSError as e:
-                        free = _tmpfs_free(_base)
-                        raise RuntimeError(
-                            f'Write failed during decrypt '
-                            f'({_fmt_gb(self.bytes_decrypted)} written, '
-                            f'{_fmt_gb(free) if free is not None else "?"} '
-                            f'free): {e}') from e
-                    self.bytes_decrypted += len(chunk)
-                    if self.file_size > 0:
-                        self.decrypt_progress = self.bytes_decrypted / self.file_size
-
-            # 2. Probe
+            # Probe via HTTP byte ranges; plaintext never has to be assembled.
             self.init_stage = 'probing'
             logger.info('[HLS %d] Probing…', self.file_id)
             info = _ffprobe(self.source_path)
@@ -276,16 +450,12 @@ class HLSSession:
                 for tidx, vault_fname in self._cached_tracks.items():
                     if tidx >= len(self.audio_streams):
                         continue
-                    cache_path = os.path.join(
-                        self.temp_dir, f'cached_a{tidx}.m4a')
                     vp = os.path.join(config.VAULT_DIR, vault_fname)
                     try:
-                        encryptor.decrypt_to_file(vp, cache_path)
-                        self._cached_audio_paths[tidx] = cache_path
-                        logger.info(
-                            '[HLS %d] Loaded cached audio %d (%.1f MB)',
-                            self.file_id, tidx,
-                            os.path.getsize(cache_path) / (1024*1024))
+                        self._cached_audio_paths[tidx] = (
+                            self._range_source.add(vp, encryptor))
+                        logger.info('[HLS %d] Opened cached audio %d',
+                                    self.file_id, tidx)
                     except Exception as e:
                         logger.warning(
                             '[HLS %d] Cache load failed for audio %d: %s',
@@ -365,11 +535,12 @@ class HLSSession:
             '-f', 'hls',
             '-hls_time', str(SEGMENT_DURATION),
             '-hls_playlist_type', 'vod',
+            '-hls_flags', 'temp_file',
             '-hls_segment_filename', os.path.join(d, '%05d.ts'),
             os.path.join(d, 'playlist.m3u8'),
         ]
-        logger.info('[HLS %d] Spawning cached audio_%d (copy): %s',
-                    self.file_id, tidx, ' '.join(cmd))
+        logger.info('[HLS %d] Spawning cached audio_%d (copy)',
+                    self.file_id, tidx)
         proc = subprocess.Popen(
             cmd, stdout=subprocess.DEVNULL, stderr=stderr_file)
         self._procs.append(proc)
@@ -413,19 +584,12 @@ class HLSSession:
             '-f', 'hls',
             '-hls_time', str(SEGMENT_DURATION),
             '-hls_playlist_type', 'vod',
+            '-hls_flags', 'temp_file',
             '-hls_segment_filename', os.path.join(d, '%05d.ts'),
             os.path.join(d, 'playlist.m3u8'),
         ]
-        logger.info('[HLS %d] Spawning FFmpeg %s_%d: %s',
-                    self.file_id, stype, tidx, ' '.join(cmd))
-        # Verify source exists before spawning
-        if os.path.exists(self.source_path):
-            sz = os.path.getsize(self.source_path)
-            logger.info('[HLS %d] Source file: %s (%d bytes)',
-                        self.file_id, self.source_path, sz)
-        else:
-            logger.error('[HLS %d] SOURCE FILE MISSING: %s',
-                         self.file_id, self.source_path)
+        logger.info('[HLS %d] Spawning FFmpeg %s_%d',
+                    self.file_id, stype, tidx)
         proc = subprocess.Popen(
             cmd, stdout=subprocess.DEVNULL, stderr=stderr_file)
         self._procs.append(proc)
@@ -452,6 +616,8 @@ class HLSSession:
                     err_text = open(stderr_path).read()
                 except Exception:
                     err_text = ''
+                if self._range_source is not None:
+                    err_text = self._range_source.redact(err_text)
                 files = os.listdir(outdir) if os.path.isdir(outdir) else []
                 ts_count = sum(1 for f in files if f.endswith('.ts'))
                 # Print FFmpeg log to terminal
@@ -480,7 +646,7 @@ class HLSSession:
                             and not self._cleaned_up):
                         tidx = int(label.split('_')[1])
                         if tidx not in self._cached_audio_paths:
-                            self._save_audio_cache(tidx, outdir)
+                            self._save_audio_cache(tidx)
                 if not self._cleaned_up:
                     self._on_ffmpeg_done()
                 return
@@ -495,13 +661,14 @@ class HLSSession:
                     '%d segments, playlist=%s',
                     self.file_id, label, proc.pid, ts_count, has_pl)
 
-    # ── source file cleanup (free RAM) ────────────────────────────────
+    # ── source lifecycle ──────────────────────────────────────────────
     def _on_ffmpeg_done(self):
         """Called when an FFmpeg process exits.
 
         Phase 1 (video + default audio done): extract all subs, then
         spawn remaining audio tracks in the background.
-        Phase 2 (remaining audio done): delete the source file.
+        Phase 2 (remaining audio done): mark the range source as no longer
+        needed for playback transcoding.
         """
         with self._ffmpeg_lock:
             self._ffmpeg_pending -= 1
@@ -554,54 +721,32 @@ class HLSSession:
             self._delete_source()
 
     def _delete_source(self):
-        """Remove the decrypted source file to free tmpfs."""
-        try:
-            if os.path.exists(self.source_path):
-                sz = os.path.getsize(self.source_path)
-                os.remove(self.source_path)
-                self._source_deleted = True
-                logger.info('[HLS %d] Source deleted, freed %.1f GB',
-                            self.file_id, sz / (1024**3))
-        except Exception as e:
-            logger.warning('[HLS %d] Source cleanup failed: %s',
-                           self.file_id, e)
+        """Mark the encrypted range source as unused by the completed jobs."""
+        self._source_deleted = True
 
     # ── audio cache (save mode) ──────────────────────────────────────
-    def _save_audio_cache(self, tidx: int, outdir: str):
+    def _save_audio_cache(self, tidx: int):
         """Save a transcoded audio track to the encrypted vault cache."""
         ac = self.audio_streams[tidx].get('codec_name', '')
         if ac in _AUDIO_COPY_CODECS:
             return  # already AAC — nothing to cache
 
-        playlist = os.path.join(outdir, 'playlist.m3u8')
-        if not os.path.exists(playlist):
-            logger.warning('[HLS %d] Cannot cache audio %d: no playlist',
-                           self.file_id, tidx)
-            return
-
-        # Concatenate HLS segments → single M4A
-        m4a_path = os.path.join(self.temp_dir, f'cache_a{tidx}.m4a')
+        # Re-encode the source track directly to encrypted output rather than
+        # concatenating HLS segments into a plaintext temporary file.
+        vault_fname = f'{uuid.uuid4()}.enc'
+        vault_path = os.path.join(config.VAULT_DIR, vault_fname)
+        vault_tmp = vault_path + '.tmp'
         cmd = [
             config.FFMPEG_PATH, '-y', '-hide_banner', '-loglevel', 'error',
-            '-allowed_extensions', 'ALL',
-            '-i', playlist,
-            '-c:a', 'copy',
-            m4a_path,
+            '-i', self.source_path,
+            '-map', f'0:a:{tidx}', '-vn', '-sn',
+            '-c:a', 'aac', '-b:a', '192k',
+            '-f', 'matroska', 'pipe:1',
         ]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-            if r.returncode or not os.path.exists(m4a_path):
-                logger.warning(
-                    '[HLS %d] Cache concat failed for audio %d: %s',
-                    self.file_id, tidx, r.stderr[:300])
-                return
-
-            # Encrypt and save to vault
-            vault_fname = f'{uuid.uuid4()}.enc'
-            vault_path = os.path.join(config.VAULT_DIR, vault_fname)
-            file_size = os.path.getsize(m4a_path)
-            with open(m4a_path, 'rb') as inp:
-                self._encryptor.encrypt_stream(inp, vault_path, file_size)
+            file_size = _encrypt_process_output(
+                cmd, self._encryptor, vault_tmp, timeout=300)
+            os.replace(vault_tmp, vault_path)
 
             # Record in DB
             from models import add_audio_cache
@@ -613,10 +758,14 @@ class HLSSession:
         except Exception as e:
             logger.error('[HLS %d] Failed to cache audio %d: %s',
                          self.file_id, tidx, e)
+            try:
+                os.remove(vault_path)
+            except FileNotFoundError:
+                pass
         finally:
             try:
-                os.remove(m4a_path)
-            except Exception:
+                os.remove(vault_tmp)
+            except FileNotFoundError:
                 pass
 
     # ── overwrite mode (re-encode for browser compat) ────────────────
@@ -625,7 +774,7 @@ class HLSSession:
 
         Produces a file with better compression while maintaining quality.
         """
-        if self._source_deleted or not os.path.exists(self.source_path):
+        if self._source_deleted or self._range_source is None:
             logger.warning('[HLS %d] Cannot overwrite: source gone',
                            self.file_id)
             return
@@ -644,9 +793,8 @@ class HLSSession:
         logger.info('[HLS %d] Overwrite: re-encoding (video=%s pix_fmt=%s, %d non-AAC audio)',
                     self.file_id, vc, pix_fmt, len(non_aac))
 
-        # Write output to vault dir (disk) instead of tmpfs to save RAM
-        output_path = os.path.join(
-            config.VAULT_DIR, f'_ow_{uuid.uuid4()}.tmp')
+        vault_path = os.path.join(config.VAULT_DIR, self._vault_filename)
+        vault_tmp = vault_path + '.tmp'
         cmd = [
             config.FFMPEG_PATH, '-y', '-hide_banner', '-loglevel', 'warning',
             # Increased probe values + ignore attachment streams (fonts/images)
@@ -669,26 +817,13 @@ class HLSSession:
         if self.subtitle_streams:
             codec_args.extend(['-c:s', 'copy'])
         cmd.extend(codec_args)
-        cmd.extend(['-f', 'matroska', output_path])
+        cmd.extend(['-f', 'matroska', 'pipe:1'])
 
-        logger.info('[HLS %d] Overwrite cmd: %s',
-                    self.file_id, ' '.join(cmd))
+        logger.info('[HLS %d] Overwrite: writing encrypted output',
+                    self.file_id)
         try:
-            r = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=7200)
-            if r.returncode:
-                logger.error(
-                    '[HLS %d] Overwrite re-encode failed (rc=%d): %s',
-                    self.file_id, r.returncode, r.stderr[:500])
-                return
-
-            new_size = os.path.getsize(output_path)
-            vault_path = os.path.join(
-                config.VAULT_DIR, self._vault_filename)
-            vault_tmp = vault_path + '.tmp'
-
-            with open(output_path, 'rb') as inp:
-                self._encryptor.encrypt_stream(inp, vault_tmp, new_size)
+            new_size = _encrypt_process_output(
+                cmd, self._encryptor, vault_tmp, timeout=7200)
             os.replace(vault_tmp, vault_path)
 
             logger.info('[HLS %d] Overwrite done (%.1f MB)',
@@ -703,19 +838,13 @@ class HLSSession:
         except Exception as e:
             logger.error('[HLS %d] Overwrite failed: %s', self.file_id, e)
             try:
-                os.remove(vault_path + '.tmp')
-            except Exception:
-                pass
-        finally:
-            try:
-                os.remove(output_path)
-            except Exception:
+                os.remove(vault_tmp)
+            except FileNotFoundError:
                 pass
 
     # ── lazy subtitle extraction ─────────────────────────────────────
     def _extract_sub_sync(self, tidx: int) -> bytes | None:
         """Extract a single subtitle track, returning VTT bytes or None."""
-        vtt_path = os.path.join(self.temp_dir, f'sub_{tidx}.vtt')
         cmd = [
             config.FFMPEG_PATH, '-y', '-hide_banner',
             '-loglevel', 'error',
@@ -725,18 +854,18 @@ class HLSSession:
             '-i', self.source_path,
             '-map', f'0:s:{tidx}',
             '-c:s', 'webvtt',
-            vtt_path,
+            '-f', 'webvtt', 'pipe:1',
         ]
         logger.info('[HLS %d] Extracting subtitle %d on demand',
                     self.file_id, tidx)
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if os.path.exists(vtt_path) and os.path.getsize(vtt_path) > 0:
-            data = open(vtt_path, 'rb').read()
-            os.remove(vtt_path)
-            return data
+        r = subprocess.run(cmd, capture_output=True, timeout=120)
+        if r.returncode == 0 and r.stdout:
+            return r.stdout
         if r.returncode:
-            logger.warning('[HLS %d] Subtitle %d failed: %s',
-                           self.file_id, tidx, r.stderr[:200])
+            logger.warning(
+                '[HLS %d] Subtitle %d failed: %s',
+                self.file_id, tidx,
+                r.stderr.decode('utf-8', errors='replace')[:200])
         return None
 
     # ── segment / track access ───────────────────────────────────────
@@ -749,7 +878,14 @@ class HLSSession:
         seg_path = os.path.join(
             self._hls_dir(stype, tidx), f'{seg_idx:05d}.ts')
         deadline = time.time() + timeout
-        while not os.path.exists(seg_path):
+        while True:
+            with self._segment_lock:
+                available = (os.path.exists(seg_path)
+                             or seg_path in self._encrypted_segments)
+            if available:
+                break
+            if self._segment_error:
+                return None
             if time.time() > deadline:
                 return None
             # If playlist is complete but file still absent → invalid index
@@ -759,8 +895,58 @@ class HLSSession:
                     if '#EXT-X-ENDLIST' in f.read():
                         return None
             time.sleep(0.15)
-        time.sleep(0.02)  # let final write flush
-        return open(seg_path, 'rb').read()
+        with self._segment_lock:
+            encrypted_path = self._encrypted_segments.get(seg_path)
+            if encrypted_path is None:
+                with open(seg_path, 'rb') as segment:
+                    return segment.read()
+        return b''.join(self._encryptor.decrypt_full(encrypted_path))
+
+    def _encrypt_completed_segments(self):
+        """Move finalized HLS segments to encrypted persistent session storage."""
+        while not self._segment_stop.is_set():
+            try:
+                for root, _dirs, files in os.walk(self.temp_dir):
+                    for name in files:
+                        if not name.endswith('.ts'):
+                            continue
+                        plain_path = os.path.join(root, name)
+                        with self._segment_lock:
+                            if (plain_path in self._encrypted_segments
+                                    or not os.path.isfile(plain_path)):
+                                continue
+                            relative = os.path.relpath(
+                                plain_path, self.temp_dir)
+                            encrypted_path = os.path.join(
+                                self._segment_cache_dir, relative + '.enc')
+                            os.makedirs(
+                                os.path.dirname(encrypted_path), exist_ok=True)
+                            encrypted_tmp = encrypted_path + '.tmp'
+                            size = os.path.getsize(plain_path)
+                            try:
+                                with open(plain_path, 'rb') as source:
+                                    self._encryptor.encrypt_stream(
+                                        source, encrypted_tmp, size)
+                                os.replace(encrypted_tmp, encrypted_path)
+                                self._encrypted_segments[plain_path] = (
+                                    encrypted_path)
+                                os.remove(plain_path)
+                            except Exception:
+                                try:
+                                    os.remove(encrypted_tmp)
+                                except FileNotFoundError:
+                                    pass
+                                raise
+            except Exception as exc:
+                self._segment_error = str(exc)
+                logger.error(
+                    '[HLS %d] Failed to encrypt HLS segment: %s',
+                    self.file_id, exc, exc_info=True)
+                for process in self._procs:
+                    if process.poll() is None:
+                        process.kill()
+                return
+            self._segment_stop.wait(0.1)
 
     def get_segment_durations(self, stype: str, tidx: int) -> list[float]:
         """Return segment durations — actual from playlist if complete, else estimates.
@@ -877,7 +1063,15 @@ class HLSSession:
                 p.wait(timeout=5)
             except Exception:
                 pass
+        self._segment_stop.set()
+        if self._segment_thread is not None:
+            self._segment_thread.join(timeout=5)
+        if self._range_source is not None:
+            self._range_source.close()
+            self._range_source = None
         shutil.rmtree(self.temp_dir, ignore_errors=True)
+        if self._segment_cache_dir is not None:
+            shutil.rmtree(self._segment_cache_dir, ignore_errors=True)
         logger.info('[HLS %d] Session cleaned up', self.file_id)
 
 
@@ -927,8 +1121,16 @@ def get_session(file_id: int,
                     s.file_id, file_id)
         s.cleanup()
 
-    sess.start(encryptor, vault_filename, preferred_audio_lang,
-               preferred_audio_idx, cache_mode, cached_tracks, overwrite_callback)
+    sess.start(
+        encryptor,
+        vault_filename,
+        preferred_audio_lang=preferred_audio_lang,
+        preferred_audio_idx=preferred_audio_idx,
+        preferred_subtitle_idx=preferred_subtitle_idx,
+        cache_mode=cache_mode,
+        cached_tracks=cached_tracks,
+        overwrite_callback=overwrite_callback,
+    )
     return sess
 
 
@@ -1081,22 +1283,17 @@ def _process_reencode_job(item: dict):
             j['status'] = 'running'
             j['started'] = time.time()
 
-    _base = config.TEMP_DIR or None
-    if _base:
-        os.makedirs(_base, exist_ok=True)
-    tmp = tempfile.mkdtemp(prefix='evlt_ow_', dir=_base)
-    source_path = os.path.join(tmp, 'source')
+    source_server = None
+    vault_tmp = None
     try:
         vault_path = os.path.join(config.VAULT_DIR, vault_filename)
 
-        # 1. Decrypt
-        logger.info('[RE %d] Decrypting…', file_id)
-        encryptor.decrypt_to_file(vault_path, source_path)
-        logger.info('[RE %d] Decrypted (%.1f MB)',
-                    file_id, os.path.getsize(source_path) / (1024**2))
+        # Feed FFmpeg a seekable source that decrypts only requested chunks.
+        source_server = _RangeSourceServer()
+        source_url = source_server.add(vault_path, encryptor)
 
         # 2. Probe — safeguard: skip if already correct format
-        info = _ffprobe(source_path)
+        info = _ffprobe(source_url)
         streams = info.get('streams', [])
         video_streams = [s for s in streams if s.get('codec_type') == 'video']
         audio_streams = [s for s in streams if s.get('codec_type') == 'audio']
@@ -1114,15 +1311,14 @@ def _process_reencode_job(item: dict):
             return
 
         # 3. Re-encode
-        output_path = os.path.join(
-            config.VAULT_DIR, f'_ow_{uuid.uuid4()}.tmp')
+        vault_tmp = f'{vault_path}.{uuid.uuid4()}.tmp'
         cmd = [
             config.FFMPEG_PATH, '-y', '-hide_banner', '-loglevel', 'warning',
             # Increased probe values + ignore attachment streams (fonts/images)
             '-analyzeduration', '100000000',   # 100 seconds
             '-probesize', '500000000',         # 500 MB
             '-ignore_unknown',                 # skip streams with unknown codec
-            '-i', source_path,
+            '-i', source_url,
         ]
         # Build map args — use '?' suffix for optional subtitle stream to avoid
         # "Invalid stream specification" errors when no subtitles exist.
@@ -1139,24 +1335,16 @@ def _process_reencode_job(item: dict):
                                   for s in (info.get('streams', []))):
             codec_args.extend(['-c:s', 'copy'])
         cmd.extend(codec_args)
-        cmd.extend(['-f', 'matroska', output_path])
+        cmd.extend(['-f', 'matroska', 'pipe:1'])
 
         logger.info('[RE %d] Re-encoding (video=%s pix_fmt=%s, %d non-AAC audio)…',
                     file_id, vc, pix_fmt, len(non_aac))
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
-        if r.returncode:
-            err_msg = r.stderr[:300]
-            logger.error('[RE %d] Re-encode failed (rc=%d): %s',
-                         file_id, r.returncode, err_msg)
-            _finish_job(job_id, error=f'FFmpeg failed (rc={r.returncode})')
-            return
+        new_size = _encrypt_process_output(
+            cmd, encryptor, vault_tmp, timeout=7200)
 
-        # 4. Encrypt and replace
-        new_size = os.path.getsize(output_path)
-        vault_tmp = vault_path + '.tmp'
-        with open(output_path, 'rb') as inp:
-            encryptor.encrypt_stream(inp, vault_tmp, new_size)
+        # 4. Replace with the completed encrypted output.
         os.replace(vault_tmp, vault_path)
+        vault_tmp = None
         logger.info('[RE %d] Re-encode done (%.1f MB)', file_id,
                     new_size / (1024**2))
 
@@ -1187,13 +1375,10 @@ def _process_reencode_job(item: dict):
                      exc_info=True)
         _finish_job(job_id, error=str(e))
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-        try:
-            for f in os.listdir(config.VAULT_DIR):
-                if f.startswith('_ow_') and f.endswith('.tmp'):
-                    os.remove(os.path.join(config.VAULT_DIR, f))
-        except Exception:
-            pass
+        if source_server is not None:
+            source_server.close()
+        if vault_tmp and os.path.exists(vault_tmp):
+            os.remove(vault_tmp)
 
 
 # ── legacy wrapper (used by HLS session _do_overwrite) ───────────────

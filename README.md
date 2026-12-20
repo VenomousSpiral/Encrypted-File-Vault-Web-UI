@@ -7,8 +7,9 @@ A secure Flask-based file storage system with per-user AES-256-GCM encryption. E
 ### Core Security
 - **AES-256-GCM Encryption**: All stored files use authenticated encryption (GCM mode)
 - **Per-User Keys**: Each user has an independent master key derived from their password via Scrypt
-- **Zero-Knowledge Architecture**: Decrypted bytes only exist in RAM — encrypted data touches disk
+- **Zero-Knowledge Architecture**: Decrypted media is processed in memory; encrypted media data is stored on disk
 - **Chunk-Based Streaming**: O(1) seek capability for large media files with per-chunk GCM authentication
+- **Streaming Upload Encryption**: Raw upload bodies are encrypted chunk-by-chunk without multipart plaintext temp files
 
 ### File Management
 - **Folder Explorer**: Recursive directory browsing with breadcrumbs and folder info (size, file count)
@@ -21,6 +22,9 @@ A secure Flask-based file storage system with per-user AES-256-GCM encryption. E
 - **Video Player**: Full-featured video player with playback controls, speed adjustment, and per-file preferences (position, volume)
 - **Audio Player**: Web audio API-based streaming player with seek support
 - **HLS Adaptive Streaming**: FFmpeg-powered multi-bitrate transcoding for adaptive quality streaming
+  - FFmpeg reads a seekable loopback range source; the full plaintext movie is not copied to a temp file
+  - Plaintext HLS segments are staged on tmpfs, then encrypted to a temporary disk cache as they finish
+  - Playback fails closed if `TEMP_DIR` is disk-backed
   - Master playlist + variant streams at different resolutions/bitrates
   - Audio track selection via HLS playlists
   - Subtitle (VTT) track support and selection
@@ -202,7 +206,7 @@ cd Encrypted-File-Vault-Web-UI-Refactor
 docker compose up -d --build
 ```
 
-The container exposes port 5575 by default. Vault data persists via a host bind mount to `./data/`. HLS temp files use an in-memory tmpfs (configurable size).
+The container exposes port 5575 by default. Vault data persists via a host bind mount to `./data/`. HLS scratch files use an in-memory tmpfs (configurable size); the application rejects a disk-backed `TEMP_DIR`.
 
 ### Configuration (.env)
 
@@ -214,7 +218,7 @@ The container exposes port 5575 by default. Vault data persists via a host bind 
 | `DATA_DIR` | `./data/` | Directory for vault + SQLite DB (resolved relative to project root) |
 | `CHUNK_SIZE_MB` | `1` | Encryption chunk size in MB — smaller = more seekable, larger = faster throughput |
 | `MAX_UPLOAD_GB` | `100` | Maximum single upload size in GB |
-| `TEMP_DIR` | `/dev/shm` | Temp directory for HLS transcoding (use tmpfs/RAM disk) |
+| `TEMP_DIR` | `/dev/shm` | HLS scratch directory; must be a tmpfs mount or playback fails closed |
 | `FFMPEG_PATH` | system PATH | Path to ffmpeg binary |
 | `FFPROBE_PATH` | system PATH | Path to ffprobe binary |
 
@@ -241,7 +245,11 @@ This design enables:
 ## Security Considerations
 
 - Master keys are encrypted with user passwords using **Scrypt** key derivation
-- All decryption happens in RAM; only encrypted bytes touch persistent storage
+- Uploads are sent as raw request bodies and encrypted as they arrive; multipart uploads are rejected outside tests to prevent plaintext request spooling
+- Decrypted source chunks are served to FFmpeg on demand over loopback; FFmpeg output is streamed directly into encrypted vault files
+- HLS segments and temporary logs are written only under a verified tmpfs; configure any reverse proxy to disable request-body disk buffering for `/api/upload`
+- The application writes encrypted media files to persistent storage; plaintext upload and transcoding buffers stay in memory or verified tmpfs
+- OS swap/hibernation and reverse-proxy request buffering are outside the application's control; use encrypted/disabled swap and disable proxy body buffering to prevent those layers from persisting plaintext
 - Each file chunk is independently authenticated with AES-GCM tags — tampering any byte corrupts that specific chunk's tag
 - Database stores only user hashes and file metadata, never plaintext content or encryption keys
 - User A cannot access User B's files even with:

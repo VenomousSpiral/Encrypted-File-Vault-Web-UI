@@ -152,7 +152,11 @@ def _before():
     # tests/test_csrf.py flip this flag to verify enforcement.
     if (request.method not in SAFE_METHODS and ep != 'static'
             and not app.config.get('TESTING')):
-        sent = request.headers.get('X-CSRF-Token') or request.form.get('_csrf_token', '')
+        csrf_header = request.headers.get('X-CSRF-Token')
+        if ep == 'api_upload':
+            sent = csrf_header or ''
+        else:
+            sent = csrf_header or request.form.get('_csrf_token', '')
         expected = session.get('csrf_token', '')
         if not sent or not _secrets.compare_digest(str(sent), str(expected)):
             return jsonify({'error': 'CSRF validation failed'}), 403

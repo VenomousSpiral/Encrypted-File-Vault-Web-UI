@@ -130,23 +130,46 @@ class ChunkEncryptor:
         return chunk_size, original_size
 
     # ── encrypt a stream into a vault file ───────────────────────────
-    def encrypt_stream(self, input_stream, output_path: str, file_size: int):
+    def encrypt_stream(self, input_stream, output_path: str, file_size: int | None):
         """Read plaintext from *input_stream*, write encrypted to *output_path*.
 
         Memory usage is bounded to ~2 × chunk_size regardless of file size.
+        If *file_size* is None, determine the size while streaming.
         """
         with open(output_path, 'wb') as out:
-            out.write(struct.pack(HEADER_FORMAT, MAGIC, VERSION, self.chunk_size, file_size))
+            out.write(struct.pack(
+                HEADER_FORMAT, MAGIC, VERSION, self.chunk_size, file_size or 0))
             remaining = file_size
+            total = 0
             idx = 0
-            while remaining > 0:
-                want = min(self.chunk_size, remaining)
-                data = input_stream.read(want)
+            while remaining is None or remaining > 0:
+                want = self.chunk_size if remaining is None else min(
+                    self.chunk_size, remaining)
+                data = bytearray()
+                while len(data) < want:
+                    part = input_stream.read(want - len(data))
+                    if not part:
+                        if remaining is not None:
+                            raise ValueError(
+                                'Input stream ended before declared file size')
+                        break
+                    data.extend(part)
                 if not data:
                     break
+                data = bytes(data)
                 out.write(self.encrypt_chunk(data, idx))
-                remaining -= len(data)
+                total += len(data)
+                if remaining is not None:
+                    remaining -= len(data)
                 idx += 1
+                if len(data) < want:
+                    break
+
+            if remaining is None:
+                out.seek(0)
+                out.write(struct.pack(
+                    HEADER_FORMAT, MAGIC, VERSION, self.chunk_size, total))
+            return total
 
     # ── streaming decryption (full file) ─────────────────────────────
     def decrypt_full(self, vault_path: str):
@@ -161,13 +184,6 @@ class ChunkEncryptor:
                 if len(raw) < enc_len:
                     raise ValueError(f'Truncated chunk {i}')
                 yield self.decrypt_chunk(raw, i)
-
-    # ── decrypt to file (for HLS transcoding) ──────────────────────
-    def decrypt_to_file(self, vault_path: str, output_path: str):
-        """Decrypt an entire vault file to a plaintext file on disk."""
-        with open(output_path, 'wb') as out:
-            for chunk in self.decrypt_full(vault_path):
-                out.write(chunk)
 
     # ── range decryption (for HTTP Range / seeking) ──────────────────
     def decrypt_range(self, vault_path: str, byte_start: int, byte_end: int):

@@ -154,7 +154,10 @@ async function bulkDelete() {
 async function showBulkMoveModal() {
     if (!window._selectedIds.size) return;
     _bulkMoveNavHistory = [];
-    await loadBulkMoveFolders(null);
+    // Start inside the folder the selected items currently live in,
+    // matching the single-file move behaviour.
+    const startId = window._currentParentId ?? null;
+    await loadBulkMoveFolders(startId);
     modal('bulkMoveModal').show();
 }
 
