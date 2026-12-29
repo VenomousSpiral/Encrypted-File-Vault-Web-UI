@@ -500,6 +500,38 @@ def api_get_cbz_prefs(file_id):
 def api_set_cbz_prefs(file_id):
     return core.preferences.api_set_cbz_prefs(file_id)
 
+# ── EPUB reader (continuous-scroll, AO3-style) ─────────────────────
+
+@app.route('/epub/<int:file_id>')
+@login_required
+def epub_reader(file_id):
+    return core.epub_reader.epub_reader(file_id)
+
+@app.route('/api/epub/<int:file_id>/meta')
+@login_required
+def api_epub_meta(file_id):
+    return core.epub_reader.api_epub_meta(file_id)
+
+@app.route('/api/epub/<int:file_id>/chapter/<int:index>')
+@login_required
+def api_epub_chapter(file_id, index):
+    return core.epub_reader.api_epub_chapter(file_id, index)
+
+@app.route('/api/epub/<int:file_id>/asset')
+@login_required
+def api_epub_asset(file_id):
+    return core.epub_reader.api_epub_asset(file_id)
+
+@app.route('/api/epub/<int:file_id>/prefs', methods=['GET'])
+@login_required
+def api_get_epub_prefs(file_id):
+    return core.epub_reader.api_get_epub_prefs(file_id)
+
+@app.route('/api/epub/<int:file_id>/prefs', methods=['POST'])
+@login_required
+def api_set_epub_prefs(file_id):
+    return core.epub_reader.api_set_epub_prefs(file_id)
+
 
 # ── audio cache management ───────────────────────────────────────────
 

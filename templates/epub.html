@@ -1,0 +1,192 @@
+{% extends "base.html" %}
+{% block title %}{{ book.title if book else file.name }} — Encrypted Vault{% endblock %}
+
+{% block head %}
+<style>
+    :root {
+        --reader-font-size: 18px;
+        --reader-line-height: 1.7;
+    }
+    [data-reader-theme="dark"] {
+        --reader-bg: #121212; --reader-text: #e8e8e8; --reader-banner-bg: #1d2a44;
+        --reader-banner-text: #fff; --reader-border: #333; --reader-muted: #9aa4b0;
+    }
+    [data-reader-theme="light"] {
+        --reader-bg: #fbf7ee; --reader-text: #1d1d1d; --reader-banner-bg: #2c3e50;
+        --reader-banner-text: #fff; --reader-border: #ddd3c0; --reader-muted: #6b6252;
+    }
+    [data-reader-theme="sepia"] {
+        --reader-bg: #f4ecd8; --reader-text: #3b2f23; --reader-banner-bg: #6b4f2e;
+        --reader-banner-text: #fff; --reader-border: #d9c9a3; --reader-muted: #8a7557;
+    }
+    body { background: var(--reader-bg); }
+    .epub-topbar {
+        position: sticky; top: 0; z-index: 1030;
+        background: var(--reader-bg); border-bottom: 1px solid var(--reader-border);
+        padding: 6px 10px; display: flex; align-items: center; gap: 6px;
+    }
+    .epub-topbar .btn { min-width: 40px; min-height: 40px; padding: 6px 10px; }
+    .epub-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--reader-text); font-weight: 600; }
+    .epub-progress-wrap { height: 4px; background: var(--reader-border); }
+    .epub-progress { height: 100%; background: #0d6efd; width: 0%; transition: width .25s ease; }
+    .epub-book { max-width: 44rem; margin: 0 auto; padding: 0 16px 140px; color: var(--reader-text); }
+    .epub-book.reader-width-narrow { max-width: 36rem; }
+    .epub-book.reader-width-wide { max-width: 60rem; }
+    /* Large chapter notifier — AO3-style banner at the top of every chapter,
+       in the one continuous scroll. */
+    .epub-chapter-banner {
+        scroll-margin-top: 64px;
+        background: var(--reader-banner-bg); color: var(--reader-banner-text);
+        border-radius: 10px; padding: 22px 18px; margin: 42px 0 18px;
+        text-align: center; box-shadow: 0 2px 10px rgba(0,0,0,.25);
+    }
+    .epub-chapter-banner .chapter-kicker {
+        text-transform: uppercase; letter-spacing: .12em; font-size: .78rem; opacity: .85;
+    }
+    .epub-chapter-banner .chapter-name {
+        font-size: clamp(1.55rem, 6vw, 2.3rem); font-weight: 700; line-height: 1.25; margin: 4px 0 0;
+    }
+    .epub-chapter-body {
+        font-family: Georgia, 'Times New Roman', serif;
+        font-size: var(--reader-font-size); line-height: var(--reader-line-height);
+        word-wrap: break-word; overflow-wrap: anywhere;
+    }
+    .epub-chapter-body p { margin: 0 0 1em; }
+    .epub-chapter-body h1, .epub-chapter-body h2, .epub-chapter-body h3 {
+        margin: 1.2em 0 .5em; line-height: 1.3;
+    }
+    .epub-chapter-body img { max-width: 100%; height: auto; display: block; margin: 12px auto; }
+    .epub-chapter-body blockquote { border-left: 3px solid var(--reader-border); padding-left: 14px; margin: 1em 0; color: var(--reader-muted); }
+    .epub-chapter-body table { max-width: 100%; border-collapse: collapse; font-size: .9em; }
+    .epub-chapter-body th, .epub-chapter-body td { border: 1px solid var(--reader-border); padding: 4px 8px; }
+    .epub-chapter-body a { color: #6ea8fe; }
+    .epub-loading, .epub-error { text-align: center; padding: 28px 12px; color: var(--reader-muted); }
+    .epub-bottombar {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 1030;
+        background: var(--reader-bg); border-top: 1px solid var(--reader-border);
+        padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+        display: flex; align-items: center; gap: 8px;
+    }
+    .epub-bottombar .btn { min-height: 44px; }
+    .epub-current { flex: 1; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--reader-text); font-size: .9rem; }
+    .epub-drawer {
+        position: fixed; top: 0; left: 0; bottom: 0; z-index: 1050;
+        width: min(86vw, 340px); background: var(--reader-bg); color: var(--reader-text);
+        border-right: 1px solid var(--reader-border); overflow-y: auto;
+        transform: translateX(-105%); transition: transform .22s ease;
+        padding: 12px; padding-bottom: calc(12px + env(safe-area-inset-bottom));
+    }
+    .epub-drawer.open { transform: translateX(0); }
+    .epub-drawer-overlay {
+        position: fixed; inset: 0; z-index: 1040; background: rgba(0,0,0,.5);
+        display: none;
+    }
+    .epub-drawer-overlay.open { display: block; }
+    .epub-toc-item, .epub-bookmark-item {
+        display: block; width: 100%; text-align: left; background: none; border: 0;
+        color: var(--reader-text); padding: 10px 8px; border-radius: 6px; font-size: .95rem;
+    }
+    .epub-toc-item:hover, .epub-bookmark-item:hover { background: rgba(127,127,127,.15); }
+    .epub-toc-item.active { background: #0d6efd; color: #fff; font-weight: 600; }
+    .epub-toc-item .num, .epub-bookmark-item .num { color: var(--reader-muted); margin-right: 8px; }
+    .epub-toc-item.active .num { color: #cfe3ff; }
+    .epub-resume {
+        max-width: 44rem; margin: 14px auto 0; padding: 12px 16px;
+        border: 1px solid var(--reader-border); border-radius: 10px;
+        display: flex; align-items: center; gap: 10px; color: var(--reader-text);
+        background: var(--reader-bg);
+    }
+    .epub-resume .msg { flex: 1; }
+    .epub-settings label { font-size: .9rem; }
+    .epub-settings input[type="range"] { width: 100%; }
+    .epub-settings .seg .btn { min-height: 40px; }
+    @media (max-width: 576px) {
+        .epub-book { padding: 0 12px 140px; }
+        .epub-chapter-banner { padding: 18px 12px; margin: 34px 0 14px; }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+{% if error %}
+<div class="container py-4 text-center">
+    <p class="text-danger">{{ error }}</p>
+    <a href="{{ url_for('explorer') }}" class="btn btn-outline-secondary">Back to files</a>
+</div>
+{% else %}
+<div class="epub-topbar">
+    <a href="{{ url_for('explorer') }}{% if file.parent_id is not none %}?parent_id={{ file.parent_id }}{% endif %}" class="btn btn-sm btn-outline-secondary" title="Back to files" aria-label="Back to files">
+        <i class="fas fa-arrow-left"></i>
+    </a>
+    <button class="btn btn-sm btn-outline-secondary" id="tocBtn" title="Contents &amp; bookmarks" aria-label="Contents and bookmarks">
+        <i class="fas fa-list-ul"></i>
+    </button>
+    <span class="epub-title" title="{{ book.title }}{% if book.creator %} — {{ book.creator }}{% endif %}">
+        {{ book.title }}{% if book.creator %} <span class="text-secondary fw-normal">— {{ book.creator }}</span>{% endif %}
+    </span>
+    <button class="btn btn-sm btn-outline-secondary" id="bookmarkBtn" title="Bookmark here" aria-label="Bookmark here">
+        <i class="fas fa-bookmark"></i>
+    </button>
+    <button class="btn btn-sm btn-outline-secondary" id="settingsBtn" title="Display settings" aria-label="Display settings">
+        <i class="fas fa-text-height"></i>
+    </button>
+    <a href="{{ url_for('download_file', file_id=file.id) }}" class="btn btn-sm btn-outline-primary" title="Download" aria-label="Download">
+        <i class="fas fa-download"></i>
+    </a>
+</div>
+<div class="epub-progress-wrap" aria-hidden="true"><div class="epub-progress" id="progressBar"></div></div>
+
+<div class="epub-resume d-none" id="resumeBanner" role="status">
+    <span class="msg" id="resumeMsg"></span>
+    <button class="btn btn-primary btn-sm" id="resumeBtn">Continue reading</button>
+    <button class="btn btn-sm btn-outline-secondary" id="resumeDismiss" aria-label="Dismiss">✕</button>
+</div>
+
+<main class="epub-book" id="book" aria-label="Book text"></main>
+<div id="chapterSentinel" aria-hidden="true"></div>
+
+<div class="epub-bottombar">
+    <button class="btn btn-outline-secondary" id="prevChapterBtn" title="Previous chapter"><i class="fas fa-chevron-left"></i> Prev</button>
+    <span class="epub-current" id="currentChapterLabel">Chapter 1</span>
+    <button class="btn btn-outline-secondary" id="nextChapterBtn" title="Next chapter">Next <i class="fas fa-chevron-right"></i></button>
+</div>
+
+<div class="epub-drawer-overlay" id="drawerOverlay"></div>
+<aside class="epub-drawer" id="drawer" aria-label="Contents and bookmarks">
+    <div class="d-flex align-items-center gap-2 mb-2">
+        <h5 class="mb-0 flex-grow-1">Contents</h5>
+        <button class="btn btn-sm btn-outline-secondary" id="drawerClose" aria-label="Close"><i class="fas fa-xmark"></i></button>
+    </div>
+    <div id="tocList"></div>
+    <hr>
+    <h5>Bookmarks</h5>
+    <button class="btn btn-outline-primary btn-sm w-100 mb-2" id="addBookmarkBtn"><i class="fas fa-bookmark"></i> Add bookmark here</button>
+    <div id="bookmarkList"></div>
+    <hr>
+    <div class="epub-settings">
+        <h5>Display</h5>
+        <label for="fontSizeRange">Font size: <span id="fontSizeVal"></span></label>
+        <input type="range" id="fontSizeRange" min="14" max="32" step="1">
+        <label for="lineHeightRange">Line spacing: <span id="lineHeightVal"></span></label>
+        <input type="range" id="lineHeightRange" min="1.4" max="2.2" step="0.1">
+        <div class="seg d-flex gap-1 my-2" role="group" aria-label="Theme">
+            <button class="btn btn-outline-secondary flex-fill" data-theme="light">Light</button>
+            <button class="btn btn-outline-secondary flex-fill" data-theme="dark">Dark</button>
+            <button class="btn btn-outline-secondary flex-fill" data-theme="sepia">Sepia</button>
+        </div>
+        <div class="seg d-flex gap-1" role="group" aria-label="Text width">
+            <button class="btn btn-outline-secondary flex-fill" data-width="narrow">Narrow</button>
+            <button class="btn btn-outline-secondary flex-fill" data-width="comfortable">Comfortable</button>
+            <button class="btn btn-outline-secondary flex-fill" data-width="wide">Wide</button>
+        </div>
+    </div>
+</aside>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if not error %}
+    <script>window.__EPUB_CONFIG = {{ {'fileId': file.id, 'book': book, 'prefs': prefs} | tojson }};</script>
+    <script src="{{ url_for('static', filename='js/epub.js') }}"></script>
+{% endif %}
+{% endblock %}

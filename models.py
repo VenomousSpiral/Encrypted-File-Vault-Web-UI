@@ -187,6 +187,17 @@ def init_db():
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
             FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE CASCADE
         );
+
+        -- Per-user per-EPUB reading state: resume position, bookmarks,
+        -- display settings (all encrypted per-user in one data_blob)
+        CREATE TABLE IF NOT EXISTS epub_preferences (
+            user_id   INTEGER NOT NULL,
+            file_id   INTEGER NOT NULL,
+            data_blob BLOB    DEFAULT x'',
+            PRIMARY KEY (user_id, file_id),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE CASCADE
+        );
     ''')
 
     # ── migrations for pre-existing databases ────────────────────────
@@ -1117,6 +1128,102 @@ def clear_cbz_preferences(user_id: int) -> int:
     """Delete all CBZ preferences for a user. Returns count deleted."""
     db = get_db()
     cur = db.execute('DELETE FROM cbz_preferences WHERE user_id = ?',
+                     (user_id,))
+    count = cur.rowcount
+    db.commit()
+    db.close()
+    return count
+
+# ── EPUB reading preferences ────────────────────────────────────────
+# position:  {chapter: int, fraction: float 0..1 within that chapter,
+#             heading: str} — fraction is relative to the chapter's
+#             scrollable height, so resume survives font-size changes.
+# bookmarks: [{id, chapter, fraction, label, created_at}, ...]
+# settings:  {font_size, line_height, theme, width}
+_EPUB_PREF_DEFAULTS = {
+    'position': {'chapter': 0, 'fraction': 0.0, 'heading': ''},
+    'bookmarks': [],
+    'settings': {
+        'font_size': 18, 'line_height': 1.7,
+        'theme': 'dark', 'width': 'comfortable',
+    },
+    'last_accessed': '',
+}
+
+
+def get_epub_preferences(user_id: int, file_id: int,
+                         *, key: bytes | None = None) -> dict:
+    """Return saved EPUB reading state, or defaults."""
+    db = get_db()
+    row = db.execute(
+        'SELECT * FROM epub_preferences WHERE user_id = ? AND file_id = ?',
+        (user_id, file_id)).fetchone()
+    db.close()
+    if not row:
+        return json.loads(json.dumps(_EPUB_PREF_DEFAULTS))
+
+    blob = dict(row).get('data_blob')
+    if key and _is_encrypted_blob(blob):
+        try:
+            data = _decrypt_value(key, blob)
+        except Exception:
+            return json.loads(json.dumps(_EPUB_PREF_DEFAULTS))
+        if isinstance(data, dict):
+            result = json.loads(json.dumps(_EPUB_PREF_DEFAULTS))
+            for k, v in data.items():
+                if k in result and isinstance(v, dict) and isinstance(result[k], dict):
+                    result[k] = {**result[k], **v}  # defaults first, stored wins
+                elif k in result:
+                    result[k] = v
+            return result
+    return json.loads(json.dumps(_EPUB_PREF_DEFAULTS))
+
+
+def set_epub_preferences(user_id: int, file_id: int,
+                         *, key: bytes | None = None, **kwargs):
+    """Upsert EPUB reading state. Only keys in kwargs are updated.
+    All values are stored encrypted in a single data_blob column."""
+    from datetime import datetime, timezone
+
+    allowed_keys = {'position', 'bookmarks', 'settings'}
+    filtered = {k: v for k, v in kwargs.items() if k in allowed_keys}
+
+    db = get_db()
+    existing = db.execute(
+        'SELECT data_blob FROM epub_preferences WHERE user_id = ? AND file_id = ?',
+        (user_id, file_id)).fetchone()
+
+    if existing and key and _is_encrypted_blob(existing['data_blob']):
+        try:
+            current = _decrypt_value(key, existing['data_blob'])
+        except Exception:
+            current = json.loads(json.dumps(_EPUB_PREF_DEFAULTS))
+    else:
+        current = json.loads(json.dumps(_EPUB_PREF_DEFAULTS))
+
+    current.update(filtered)
+    current['last_accessed'] = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+    if key:
+        enc_blob = _encrypt_value(key, current)
+    else:
+        enc_blob = json.dumps(current).encode('utf-8')
+
+    if existing:
+        db.execute('UPDATE epub_preferences SET data_blob = ? WHERE user_id = ? AND file_id = ?',
+                   (enc_blob, user_id, file_id))
+    else:
+        db.execute('INSERT INTO epub_preferences (user_id, file_id, data_blob) VALUES (?, ?, ?)',
+                   (user_id, file_id, enc_blob))
+
+    db.commit()
+    db.close()
+
+
+def clear_epub_preferences(user_id: int) -> int:
+    """Delete all EPUB preferences for a user. Returns count deleted."""
+    db = get_db()
+    cur = db.execute('DELETE FROM epub_preferences WHERE user_id = ?',
                      (user_id,))
     count = cur.rowcount
     db.commit()

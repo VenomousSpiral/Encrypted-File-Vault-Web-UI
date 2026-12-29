@@ -20,7 +20,7 @@ Backward compat aliases — old helpers/ names still work during transition.
 # regardless of which module happened to be imported first elsewhere.
 from . import (  # noqa: F401
     auth, files_api, streaming, media_player, text_editor,
-    audio_reencode, preferences, users_api,
+    audio_reencode, preferences, users_api, epub_reader,
 )
 
 # ── Auth (moved from app.py global scope → core/auth) ───────────────

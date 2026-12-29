@@ -237,6 +237,13 @@ function openFile(f) {
         window.location.href = `/cbz/${f.id}${fromParam}${extraParams}`;
         return;
     }
+    // EPUB files → continuous-scroll EPUB reader
+    if (mime === 'application/epub+zip' || name.endsWith('.epub')) {
+        const fromParam = window._currentParentId !== null ? `?from=${window._currentParentId}` : '?from=root';
+        const extraParams = '&sort_by=' + encodeURIComponent(window._currentSort || 'name');
+        window.location.href = `/epub/${f.id}${fromParam}${extraParams}`;
+        return;
+    }
     if (mime.startsWith('video/') || mime.startsWith('audio/') ||
         mime.startsWith('image/') || mime === 'application/pdf') {
         const fromParam = window._currentParentId !== null ? `?from=${window._currentParentId}` : '?from=root';

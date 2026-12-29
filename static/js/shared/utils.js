@@ -49,6 +49,7 @@
         if (m.startsWith('audio/')) return { icon: 'fa-file-audio', cls: 'audio' };
         if (m.startsWith('image/')) return { icon: 'fa-file-image', cls: 'image' };
         if (m === 'application/pdf') return { icon: 'fa-file-pdf', cls: 'pdf' };
+        if (m === 'application/epub+zip' || /\.epub$/i.test(n)) return { icon: 'fa-book-open', cls: 'epub' };
         if (m.startsWith('text/')) return { icon: 'fa-file-lines', cls: 'text' };
         if (/\.(zip|rar|7z|tar|gz)$/i.test(n)) return { icon: 'fa-file-zipper', cls: 'archive' };
         return { icon: 'fa-file', cls: 'other' };
