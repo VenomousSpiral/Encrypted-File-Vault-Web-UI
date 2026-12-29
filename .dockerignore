@@ -1,0 +1,56 @@
+# Build context exclusions — keep the (potentially multi-TB) vault data and
+# local dev artifacts out of the image. Runtime data is supplied via the
+# bind mount in docker-compose.yml, never baked into the image.
+#
+# NOTE: a pattern without a leading slash matches at any depth, so `data`
+# below covers both ./data and any nested data/ directories.
+
+# Vault data (bind-mounted at runtime, see docker-compose.yml)
+data
+vault
+*.db
+*.sqlite
+*.sqlite3
+
+# Secrets / local config (passed via env_file at runtime)
+.env
+.env.*
+
+# VCS / CI / docs — not needed in the image
+.git
+.github
+docs
+tests
+
+# Python environments and caches
+.venv
+.venv*/
+*_venv
+*_venv*/
+venv
+env
+ENV
+__pycache__
+*.pyc
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+.coverage*
+htmlcov
+
+# Editor / OS artifacts
+.vscode
+.idea
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Frontend / build artifacts
+node_modules
+dist
+build
+*.egg-info
+.eggs
