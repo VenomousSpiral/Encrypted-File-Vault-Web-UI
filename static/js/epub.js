@@ -82,6 +82,71 @@
         const fraction = Math.min(1, Math.max(0, (window.scrollY - top) / scrollable));
         return { chapter: currentChapter, fraction, heading: nearestHeading(el) };
     }
+    // Block-level elements that can carry a bookmark highlight, in
+    // document order.  The ordinal index is stable across reloads
+    // because chapter HTML is sanitized deterministically server-side.
+    const BLOCK_SELECTOR = '.epub-chapter-body p, .epub-chapter-body h1, .epub-chapter-body h2, .epub-chapter-body h3, .epub-chapter-body h4, .epub-chapter-body h5, .epub-chapter-body h6, .epub-chapter-body blockquote, .epub-chapter-body li, .epub-chapter-body pre';
+    function blockElements(sectionEl) {
+        return sectionEl ? [...sectionEl.querySelectorAll(BLOCK_SELECTOR)] : [];
+    }
+    // The block of text whose centre is closest to the middle of the
+    // screen — the one the reader is actually looking at.
+    function middleBlock() {
+        const section = loaded.get(currentChapter);
+        if (!section) return null;
+        const blocks = blockElements(section);
+        if (!blocks.length) return null;
+        const midY = window.scrollY + window.innerHeight / 2;
+        let best = null, bestDist = Infinity;
+        blocks.forEach((el, i) => {
+            const rect = el.getBoundingClientRect();
+            const centre = window.scrollY + rect.top + rect.height / 2;
+            const dist = Math.abs(centre - midY);
+            if (dist < bestDist) { bestDist = dist; best = { index: i, el, text: el.textContent.trim().replace(/\s+/g, ' ') }; }
+        });
+        return best;
+    }
+    function highlightBlock(section, blockIndex, bookmarkId) {
+        const el = blockElements(section)[blockIndex];
+        if (!el) return null;
+        el.classList.add('epub-highlight');
+        const ids = (el.dataset.bookmarkIds || '').split(',').filter(Boolean);
+        if (!ids.includes(bookmarkId)) ids.push(bookmarkId);
+        el.dataset.bookmarkIds = ids.join(',');
+        return el;
+    }
+    function applyBookmarksToChapter(section, chapterIndex) {
+        bookmarks.forEach((bm) => {
+            if (bm.chapter === chapterIndex && bm.block_index != null && bm.block_index >= 0) {
+                highlightBlock(section, bm.block_index, bm.id);
+            }
+        });
+    }
+    function removeBookmarkHighlight(bookmarkId) {
+        document.querySelectorAll('.epub-highlight').forEach((el) => {
+            const ids = (el.dataset.bookmarkIds || '').split(',').filter((id) => id && id !== bookmarkId);
+            if (!ids.length) { el.classList.remove('epub-highlight'); delete el.dataset.bookmarkIds; }
+            else el.dataset.bookmarkIds = ids.join(',');
+        });
+    }
+    function goToBookmark(bm) {
+        const jump = () => {
+            const section = loaded.get(bm.chapter);
+            if (section && bm.block_index != null && bm.block_index >= 0) {
+                const el = blockElements(section)[bm.block_index];
+                if (el) {
+                    window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - 84, behavior: 'auto' });
+                    el.classList.add('epub-highlight-flash');
+                    setTimeout(() => el.classList.remove('epub-highlight-flash'), 1600);
+                    return;
+                }
+            }
+            scrollToChapter(bm.chapter, bm.fraction);
+        };
+        if (loaded.has(bm.chapter)) jump();
+        else loadThrough(bm.chapter).then(jump);
+    }
+
     function nearestHeading(sectionEl) {
         const heads = sectionEl.querySelectorAll('.epub-chapter-body h1, .epub-chapter-body h2, .epub-chapter-body h3, .epub-chapter-body h4');
         let label = '';
@@ -124,6 +189,7 @@
                 // Append in spine order even if fetches resolve out of order.
                 insertInOrder(section);
                 loaded.set(i, section);
+                applyBookmarksToChapter(section, i);
                 updateNav();
                 // Prefetch exactly one chapter ahead to keep scrolling smooth.
                 if (i + 1 < TOTAL) loadChapter(i + 1).catch(() => {});
@@ -284,7 +350,14 @@
                 const label = document.createElement('span');
                 label.textContent = bm.label || chapterTitle(bm.chapter);
                 btn.append(num, label);
-                btn.addEventListener('click', () => { closeDrawer(); scrollToChapter(bm.chapter, bm.fraction); });
+                if (bm.snippet) {
+                    const snippet = document.createElement('span');
+                    snippet.className = 'epub-bookmark-snippet';
+                    snippet.textContent = `“${bm.snippet}”`;
+                    snippet.title = bm.snippet;
+                    btn.appendChild(snippet);
+                }
+                btn.addEventListener('click', () => { closeDrawer(); goToBookmark(bm); });
                 const del = document.createElement('button');
                 del.type = 'button';
                 del.className = 'btn btn-sm btn-outline-danger align-self-center';
@@ -292,6 +365,7 @@
                 del.innerHTML = '<i class="fas fa-xmark"></i>';
                 del.addEventListener('click', () => {
                     bookmarks = bookmarks.filter((b) => b.id !== bm.id);
+                    removeBookmarkHighlight(bm.id);
                     persist({ bookmarks });
                     renderBookmarks();
                 });
@@ -301,14 +375,18 @@
     }
     function addBookmark() {
         const pos = currentPosition();
+        const block = middleBlock();
         const bm = {
             id: `bm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
             chapter: pos.chapter,
             fraction: pos.fraction,
             label: pos.heading || chapterTitle(pos.chapter),
+            block_index: block ? block.index : -1,
+            snippet: block ? block.text.slice(0, 240) : '',
             created_at: new Date().toISOString(),
         };
         bookmarks.push(bm);
+        if (block) highlightBlock(loaded.get(pos.chapter), block.index, bm.id);
         persist({ bookmarks });
         renderBookmarks();
         return bm;

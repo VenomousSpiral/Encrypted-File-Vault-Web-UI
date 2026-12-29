@@ -662,6 +662,10 @@ def _validate_bookmarks(data) -> list | None:
             'chapter': _clamp_int(item.get('chapter', 0), 0, 0, 1_000_000),
             'fraction': _clamp_float(item.get('fraction', 0.0), 0.0, 0.0, 1.0),
             'label': str(item.get('label', ''))[:200],
+            # The highlighted block of text: ordinal among block elements
+            # in the chapter body + a display snippet of its text.
+            'block_index': _clamp_int(item.get('block_index', -1), -1, -1, 1_000_000),
+            'snippet': str(item.get('snippet', ''))[:500],
             'created_at': str(item.get('created_at', ''))[:32],
         })
     return out

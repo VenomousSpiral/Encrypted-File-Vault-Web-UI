@@ -247,6 +247,27 @@ class TestEpubEndpoints:
         # Bookmarks survive a position-only update.
         assert len(prefs['bookmarks']) == 1
 
+    def test_bookmark_block_and_snippet_round_trip(self, e2e_client):
+        fid = _upload(e2e_client, make_epub_bytes())
+        resp = e2e_client.post(f'/api/epub/{fid}/prefs', json={
+            'bookmarks': [{'id': 'bm-block', 'chapter': 0, 'fraction': 0.2,
+                           'label': 'Chapter One', 'block_index': 3,
+                           'snippet': 'This is the actual story text',
+                           'created_at': '2024-01-01T00:00:00Z'}],
+        })
+        assert resp.status_code == 200
+        bm = e2e_client.get(f'/api/epub/{fid}/prefs').get_json()['bookmarks'][0]
+        assert bm['block_index'] == 3
+        assert bm['snippet'] == 'This is the actual story text'
+        # Oversized snippets are clamped; negative block_index kept as -1.
+        e2e_client.post(f'/api/epub/{fid}/prefs', json={
+            'bookmarks': [{'id': 'bm-long', 'chapter': 0, 'fraction': 0.0,
+                           'label': 'x', 'block_index': -1, 'snippet': 'x' * 900}],
+        })
+        bm = e2e_client.get(f'/api/epub/{fid}/prefs').get_json()['bookmarks'][0]
+        assert len(bm['snippet']) == 500
+        assert bm['block_index'] == -1
+
     def test_chapter_returns_actual_body_text(self, e2e_client):
         """Regression: chapters must contain the book's prose, not just
         the banner/TOC title. Uses a Calibre-style head with <link>."""
